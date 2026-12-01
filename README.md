@@ -70,6 +70,6 @@ The vibes are strong with this one! Install at your own risk! I have tested this
 - Lowrey Organ voices are modeled off of m own Lowrey Teenie Genie Organ
 - Mellotron M400S flute tapes: recorded by Taijiguy (Bernie Kornowicz), free to use but not in
   commercial software. Because of them, this firmware may be shared but not sold. from his site leisureland.us (via the Wayback Machine) Sourced by AntonioAltea 
-- The tape preparation and playback are from the amazing (FMEL-1)[https://github.com/AntonioAltea/fmel-1] by AntonioAltea (GPL-3.0).
+- The tape preparation and playback are from the amazing [FMEL-1](https://github.com/AntonioAltea/fmel-1) by AntonioAltea (GPL-3.0).
 - Reverb: the Freeverb design (Jezar at Dreampoint, public domain).
 - The Pocket Piano was created by Critter and Guitarri https://github.com/critterandguitari/201-PocketPiano
