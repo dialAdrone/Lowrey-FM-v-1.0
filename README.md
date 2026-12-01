@@ -67,9 +67,9 @@ The vibes are strong with this one! Install at your own risk! I have tested this
 ## Credits and licence
 
 - GPL-3.0 (see `LICENSE`), built with FM1 Studio by Tim Samshuijzen.
-- Lowrey Organ voices are modeled off of m own Lowrey Teenie Genie Organ
+- Lowrey Organ voices are modeled off of my own 1970s Lowrey Teenie Genie Organ
 - Mellotron M400S flute tapes: recorded by Taijiguy (Bernie Kornowicz), free to use but not in
-  commercial software. Because of them, this firmware may be shared but not sold. from his site leisureland.us (via the Wayback Machine) Sourced by AntonioAltea 
+  commercial software. From his site leisureland.us (via the Wayback Machine) Sourced by AntonioAltea 
 - The tape preparation and playback are from the amazing [FMEL-1](https://github.com/AntonioAltea/fmel-1) by AntonioAltea (GPL-3.0).
 - Reverb: the Freeverb design (Jezar at Dreampoint, public domain).
-- The Pocket Piano was created by Critter and Guitarri https://github.com/critterandguitari/201-PocketPiano
+- The Pocket bank is based on the open sourece [Pocket Piano](https://github.com/critterandguitari/201-PocketPiano) created by Critter and Guitarri
