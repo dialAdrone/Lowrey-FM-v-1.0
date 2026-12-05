@@ -1,6 +1,6 @@
 {
-  "version": "v1.1",
+  "version": "v1.2",
   "packages": {
-    "fm1": { "file": "lowrey_fm_v1_1.fwsc", "sha256": "3e8cde1503903edb9290b2e3148b20fc4e027d666fc67e11388e16960d17cbec", "product": "FM-1_58000" }
+    "fm1": { "file": "lowrey_fm_v1_2.fwsc", "sha256": "03776eb1d64688ebd4ed47c0060dc2d3f0c52939774404b13a4184c7a821a93f", "product": "FM-1_58100" }
   }
 }
