@@ -1,0 +1,18 @@
+# Lowrey FM's release: a version tag (v1.2) builds Lowrey FM for remotefm1.com's native player, tests it, signs it
+# on GitHub and attaches lowrey-<version>.fm1web to the tag's release (RemoteFM1's docs/NATIVE-AUTHORS.md).
+# The .fwsc for the FM-1 itself is still made with FM1 Studio and attached by hand.
+name: release
+on:
+  push:
+    tags: ["v*"]
+jobs:
+  native:
+    uses: Quixotic7/RemoteFM1/.github/workflows/fm1-native.yml@native-v1
+    permissions:
+      contents: write        # the release
+      id-token: write        # the signing certificate
+      attestations: write    # the attestation
+    with:
+      id: lowrey             # Lowrey FM's id (the Hub's, when it is listed there)
+      family: custom         # its own glue: an FM1 Studio program (fm1.h)
+      glue: remotefm1        # remotefm1/: core.cmake, core_lowrey.c, core_lowrey_desc.c, conformance_lowrey.txt
