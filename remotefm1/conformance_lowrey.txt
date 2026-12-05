@@ -1,0 +1,30 @@
+# Lowrey FM: FM1VST's tests/core_conformance.cpp script (its header has the directives)
+# the sound: a note key plays the organ on its own (the splash too)
+# the flash round trip: OCT+ then OCT- (they leave the splash, the octave as it was), ENV taps bank A's first voice on,
+# then a few seconds for Lowrey FM's own save (1.5 s after a change, with 1 s of quiet); after the reboot the home
+# screen shows the voice on
+save wait 600
+save btn OCT+ down
+save wait 80
+save btn OCT+ up
+save wait 200
+save btn OCT- down
+save wait 80
+save btn OCT- up
+save wait 400
+save btn ENV down
+save wait 80
+save btn ENV up
+save wait 5000
+save quit
+saved wait 600
+saved btn OCT+ down
+saved wait 80
+saved btn OCT+ up
+saved wait 200
+saved btn OCT- down
+saved wait 80
+saved btn OCT- up
+saved wait 800
+saved quit
+saved-lcd-differs
