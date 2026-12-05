@@ -125,6 +125,7 @@ int fm1_store_save(uint32_t slot, const void *data, uint32_t len)
 }
 
 /* ---------------------------------------------------------------- the firmware --- */
+#define LOWREY_OWN_MASTER                 /* (no platform volume here: Lowrey FM follows MASTER itself) */
 #include "main.c"
 #include "exit_end.h"
 

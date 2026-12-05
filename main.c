@@ -3689,10 +3689,7 @@ static int g_prev_anim_phase = -1;
 static int g_prev_oct = 99;
 static int g_prev_hold = -1;
 static float g_prev_rev_mix = -1.0f;
-static float g_prev_rev_decay = -1.0f;
 static float g_prev_dly_mix = -1.0f;
-static float g_prev_dly_time = -1.0f;
-static float g_prev_dly_feedback = -1.0f;
 static float g_prev_attack = -1.0f;
 static float g_prev_decay = -1.0f;
 static float g_prev_bvol = -1.0f, g_prev_btone = -1.0f;
@@ -3936,10 +3933,7 @@ static void render_screen(void) {
         g_prev_oct = 99;
         g_prev_hold = -1;
         g_prev_rev_mix = -1.0f;
-        g_prev_rev_decay = -1.0f;
         g_prev_dly_mix = -1.0f;
-        g_prev_dly_time = -1.0f;
-        g_prev_dly_feedback = -1.0f;
         g_prev_attack = -1.0f;
         g_prev_decay = -1.0f;
         g_prev_bvol = -1.0f; g_prev_btone = -1.0f; g_prev_bstep[0] = g_prev_bstep[1] = -9; g_prev_beat[0] = g_prev_beat[1] = -9; g_prev_pulse = -1;
@@ -7067,18 +7061,6 @@ static void pp_render(float *bl, float *br, int n) {
  * bass in floating point; their waves and envelope shapes Chordian's (Jan125,
  * github.com/Jan125/pb.chordian, CC0 1.0). Nine strings for the nine plate keys,
  * the chord a triad, one bass; no drums or reverb of its own (Lowrey's are used). */
-static const float OMW_HARP[100] = {
-    -0.39799f, -0.28373f, -0.17060f, -0.06152f, 0.03960f, 0.12917f, 0.20803f, 0.28191f, 0.34960f, 0.40549f,
-    0.45319f, 0.49331f, 0.52432f, 0.54801f, 0.56355f, 0.57970f, 0.59063f, 0.59940f, 0.60419f, 0.60170f,
-    0.59836f, 0.58910f, 0.57496f, 0.56113f, 0.55027f, 0.53575f, 0.51674f, 0.49654f, 0.47841f, 0.46009f,
-    0.43877f, 0.41723f, 0.39391f, 0.36987f, 0.34912f, 0.33028f, 0.30880f, 0.29015f, 0.28134f, 0.29110f,
-    0.31765f, 0.34676f, 0.36668f, 0.38591f, 0.40244f, 0.40430f, 0.40296f, 0.39942f, 0.38620f, 0.36451f,
-    0.33784f, 0.30256f, 0.26601f, 0.22525f, 0.18284f, 0.13896f, 0.09116f, 0.03944f, 0.01095f, -0.01930f,
-    -0.06511f, -0.10682f, -0.14985f, -0.18620f, -0.22334f, -0.25563f, -0.28897f, -0.31479f, -0.33961f, -0.36659f,
-    -0.38817f, -0.40030f, -0.42051f, -0.43494f, -0.44113f, -0.44422f, -0.44546f, -0.45175f, -0.45011f, -0.44338f,
-    -0.43919f, -0.43432f, -0.42536f, -0.41496f, -0.40234f, -0.38533f, -0.36692f, -0.35351f, -0.35702f, -0.43757f,
-    -0.63473f, -0.83644f, -0.95357f, -1.00000f, -0.99320f, -0.94574f, -0.86106f, -0.75809f, -0.64193f, -0.51749f,
-};
 static const float OMW_HARP_BASE[100] = {
     -0.00266f, 0.08777f, 0.18882f, 0.27388f, 0.35537f, 0.42081f, 0.48144f, 0.52300f, 0.55629f, 0.58197f,
     0.60333f, 0.61264f, 0.61685f, 0.61537f, 0.60836f, 0.59744f, 0.58345f, 0.56607f, 0.55001f, 0.53169f,
@@ -10125,13 +10107,17 @@ void audio(int32_t *out, int frames) {
         }
     }
 
-    /* MASTER: this firmware sets the volume itself (audio-taper curve). FM1
-     * Studio says the FM-1 now does this on its own, but on a real FM-1 it did
-     * not (Nov 27 2026), so the volume is kept here; the USB recording follows
-     * MASTER too. */
+    /* MASTER: on the FM-1, FM1 Studio's platform turns the volume down by MASTER itself (an audio taper, MASTER
+     * squared, since late Nov 2026; checked on a real FM-1 Dec 5 2026), the USB recording too, so here it only
+     * sets the full-scale level. Doing it here as well made MASTER count twice: at halfway, a sixteenth.
+     * Hosts that don't (the browser simulator, the plugin, RemoteFM1) define LOWREY_OWN_MASTER. */
+#ifdef LOWREY_OWN_MASTER
     uint32_t m_val = fm1_master();
     float m_norm = clamp01((float)m_val / (float)FM1_MASTER_MAX);
     float master_gain = (m_norm * m_norm) * MAX_OUTPUT_GAIN;
+#else
+    float master_gain = MAX_OUTPUT_GAIN;
+#endif
     int split = g_usb_split;
 
     /* Per-block pitch table (octave shift applied once, not per sample) */
