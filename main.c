@@ -1,5 +1,5 @@
 /* ============================================================================
- * Lowrey FM v 1.0 - firmware for the M-VAVE FM-1 (main.c)
+ * Lowrey FM v 1.2 - firmware for the M-VAVE FM-1 (main.c)
  * https://github.com/dialAdrone/Lowrey-FM-v-1.0
  *
  * Copyright (C) 2026 dialAdrone
@@ -1073,9 +1073,9 @@ static void draw_splash_flag(int ripple) {
 }
 
 static void draw_splash_title_below_road(void) {
-    /* "Lowrey FM v 1.0" = 15 chars * 12px (scale 2) = 180px wide -> centered at x = 30 */
+    /* "Lowrey FM V 1.2" = 15 chars * 12px (scale 2) = 180px wide -> centered at x = 30 */
     fm1_lcd_fill_rect(0u, 188u, 240u, 52u, COL_BG_DEF);
-    draw_text_blit(30u, 194u, "Lowrey FM V 1.1", COL_GOLD_HI, COL_BG_DEF, 2u);
+    draw_text_blit(30u, 194u, "Lowrey FM V 1.2", COL_GOLD_HI, COL_BG_DEF, 2u);
 }
 
 /* Draws the static background elements of the splash screen ONCE to prevent SPI LCD flashing */
