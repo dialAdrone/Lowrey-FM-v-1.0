@@ -17,8 +17,7 @@ Based on the Lowrey Teenie Genie Organ, Omnichord, Yamaha PS-20, and Critter and
 
 - **OMNI**, a whole new bank that plays like an Omnichord, strum plate and all.
 - New **WAVES** voices: PWM, RING, BELL and PLUCK.
-- Effects from FMEL-1: reverb, tape echo and tape warmth.
-- Works with the latest FM1 Studio's MASTER volume.
+- better effects borrowed from the amazing FMEL-1: reverb, tape echo and tape warmth.
 
 ## The Sounds
 
