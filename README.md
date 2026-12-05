@@ -9,7 +9,7 @@ TOG organs were an early adventure in additive synthesis, you can layer the diff
 <img width="480" height="480" alt="lowrey_fm(1)" src="https://github.com/user-attachments/assets/89ff9a6b-d30f-4aab-bb07-00dbc7916e7f" />
 
 
-Based on the Lowrey Teenie Genie Organ and Critter and Guitari Pocket Piano. Built with FM1 Studio (`fm1.h`), flute pulled from the amazing FMEL-1 firmware.
+Based on the Lowrey Teenie Genie Organ, Omnichord, Yamaha PS-20, and Critter and Guitari Pocket Piano. Built with FM1 Studio (`fm1.h`), flute pulled from the amazing FMEL-1 firmware.
 
 ## New in 1.2
 
@@ -24,7 +24,7 @@ Based on the Lowrey Teenie Genie Organ and Critter and Guitari Pocket Piano. Bui
 - **Bank B and Bank C:** Some glitchy sounds inspired by the band Broadcast, some softer sounds from the legendary Yamaha PS-20, a dial-up modem, and some other fun stuff..
 - **WAVES:** a wavetable synth: PWM, LUSH, RING, BELL, GROWL, FOLDS, PLUCK and 5TH+OCT.
 - **POCKET:** modeled after the early version of Critter & Guitari's Pocket Piano, with seven modes including its two-octave arpeggiator and octave cascade arpeggiator.
-- **OMNI:** an Omnichord played on the FM-1, with FoMni's harp, chord and bass sounds.
+- **OMNI:** an Omnichord emulator.
 - **RHYTHM:** an organ rhythm unit with an automatic bass: on bank A with BASS on and a beat running, the lowest octave of keys plays the bass on every kick.
   The drums' volume and tone are remembered.
 - **Also:** a note sequencer, MIDI in (single or multi-channel) and MIDI out, and USB audio, with an option to put the organ on the left channel and the drums on the right.
@@ -33,12 +33,12 @@ Based on the Lowrey Teenie Genie Organ and Critter and Guitari Pocket Piano. Bui
 
 Get there with SELECT (after POCKET), or hold **OCT- and OCT+ together** (again to go back to bank A).
 
-- **F3 to E4:** pick the chord. Chord and bass sound while you hold it (or stay, with HOLD).
-- **Upper white keys (F4 to G5):** the strum plate. Run your finger across them.
-- **Upper black keys:** F#4 7th, G#4 m7, A#4 sus4, C#5 major, D#5 minor. Hold **F#5** to move the chord up an octave.
+- **F3 to E4 (lower keys):** pick the chord. Chord and bass sound while you hold it (or stay, with HOLD).
+- **higher white keys (F4 to G5):** the strum plate. Run your finger across them.
+- **higher black keys:** F#4 7th, G#4 m7, A#4 sus4, C#5 major, D#5 minor. Hold **F#5** to move the chord up an octave.
 - **Voice buttons:** BANK, HARP, PIANO and CHORD, then MAJ7, DIM, AUG and ADD9.
-  - **BANK** (the big letter): plays whatever voices you have on in bank A, B, C or POCKET. **ALGORITHM** picks which.
-  - **HARP:** FoMni's harp.
+  - **BANK** (the big letter): plays whatever voices you have on in bank A, B, C or POCKET. **ALGORITHM** picks which bank is selected.
+  - **HARP:** an omnichord style harp.
   - **PIANO:** bank B's piano.
   - **CHORD:** the classic Omnichord organ chord and bass.
 - **Knobs:** K1 reverb, K2 sustain, K3 chord level, K4 filter.
@@ -92,10 +92,10 @@ The vibes are strong with this one! Install at your own risk! I have tested this
 ## Credits and licence
 
 - GPL-3.0 (see `LICENSE`), built with FM1 Studio by Tim Samshuijzen.
-- Lowrey Organ voices are modeled off of my own 1970s Lowrey Teenie Genie Organ
+- Lowrey Organ voices are modeled off of my own 1970s Lowrey Teenie Genie Organ.
 - Mellotron M400S flute tapes: recorded by Taijiguy (Bernie Kornowicz), free to use but not in
   commercial software. From his site leisureland.us (via the Wayback Machine) Sourced by AntonioAltea 
 - The tape preparation and playback are from the amazing [FMEL-1](https://github.com/AntonioAltea/fmel-1) by AntonioAltea (GPL-3.0).
 - The effects (reverb, tape echo and tape) are from FMEL-1 too: its hall reverb after Felucca's (Leo Kuroshita, GPL-3.0), its plate after Dattorro.
 - The Pocket bank is based on the open sourece [Pocket Piano](https://github.com/critterandguitari/201-PocketPiano) created by Critter and Guitarri
-- OMNI's harp, chord and bass are from FoMni by Charles Vestal (GPL-3.0), after Chordian (Jan125's OM-84 emulator, CC0).
+- OMNI's harp, chord and bass are based on FoMni by Charles Vestal (GPL-3.0), after Chordian (Jan125's OM-84 emulator, CC0).
