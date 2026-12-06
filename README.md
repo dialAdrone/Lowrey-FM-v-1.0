@@ -8,6 +8,8 @@ TOG organs were an early adventure in additive synthesis, you can layer the diff
 
 The ENV, LFO, EDIT, GlO, ARP, SEQ, PLAY, and REC buttons correlate to the 8 images on the screen. Press them to turn voices on and off.
 
+**Hold SAVE to turn the mellotron on and off**
+
 [TRY IT IN YOUR BROWSER!](https://dialadrone.github.io/Lowrey-FM-v-1.0/)
 
 <img width="480" height="480" alt="lowrey_fm_v1_2(1)" src="https://github.com/user-attachments/assets/d26d03bd-069b-4aaa-8c4a-73885d0af688" />
@@ -16,7 +18,7 @@ Based on the Lowrey Teenie Genie Organ, Omnichord, Yamaha PS-20, and Critter and
 
 ## New in 1.2
 
-- **OMNI**, a whole new bank that plays like an Omnichord, strum plate and all.
+- **OMNI**, a whole new bank that plays like an Omnichord, strum plate and all. In addition to classic omnichord sounds you can please the voices selcted in each soundbank including the mellotron flute.
 - New **WAVES** voices: PWM, RING, BELL and PLUCK.
 - better effects borrowed from the amazing FMEL-1: reverb, tape echo and tape warmth.
 
