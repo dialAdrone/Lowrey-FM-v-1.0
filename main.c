@@ -35,7 +35,8 @@
 
 /* ---------------- Constants & Brown Background + Dark Blue Card Palette (RGB565) ---------------- */
 #define NUM_VOICES           8u
-#define MAX_NOTES            6u   /* polyphony (shared by all voice layers) */
+#define MAX_NOTES           10u   /* the note pool: OMNI may use all of it (its strings ring over chord changes) */
+#define ORGAN_NOTES          6    /* polyphony on the other banks (shared by all voice layers) */
 #define AOL_FLOOR 1.0e-4f   /* AOL: a tone's level when faded out (-80 dB) */
 
 /* Warm brown main screen + dark blue instrument button tabs */
@@ -430,19 +431,25 @@ static volatile int g_om_octup = 0;               /* F#5 held: an octave up */
 #define OMB_PIANO 2
 #define OMB_CHORD 3
 static int g_om_on[4] = { 0, 1, 0, 1 };           /* VOICE (picked with ALGORITHM), HARP, PIANO, CHORD (the bass always comes with the chord) */
-/* the first button: a bank slot (ALGORITHM picks A, B, C or P). On, the strum plate and
+/* the first button: a bank slot (ALGORITHM picks A, B, C, W or P). On, the strum plate and
  * the chord play that bank's voices as they're selected there - for P, POCKET's waveform
  * (its arpeggiators left out) */
-static volatile int g_om_bsel = 0;                /* 0 A, 1 B, 2 C, 3 POCKET */
-static const char *OM_BSEL_NAMES[4] = { "BANK A", "BANK B", "BANK C", "POCKET" };
-static const char OM_BSEL_LETTER[4] = { 'A', 'B', 'C', 'P' };
-static const uint16_t OM_BSEL_COL[4] = { 0xFE60u, 0x5E7Fu, 0xFB56u, 0xFD20u };
+static volatile int g_om_bsel = 0;                /* 0 A, 1 B, 2 C, 3 POCKET, 4 WAVES (ALGORITHM: A B C W P) */
+#define OM_BSEL_N 5
+static const char *OM_BSEL_NAMES[OM_BSEL_N] = { "BANK A", "BANK B", "BANK C", "POCKET", "WAVES" };
+static const char OM_BSEL_LETTER[OM_BSEL_N] = { 'A', 'B', 'C', 'P', 'W' };
+static const uint16_t OM_BSEL_COL[OM_BSEL_N] = { 0xFE60u, 0x5E7Fu, 0xFB56u, 0xFD20u, 0x37F9u };
+static const int OM_BSEL_NEXT[OM_BSEL_N] = { 1, 2, 4, 0, 3 };   /* A B C W P, round */
+static const int OM_BSEL_PREV[OM_BSEL_N] = { 3, 0, 1, 4, 2 };
 /* each voice's level, so whatever's picked sits about level with the harp (measured) */
-static const float OM_VGAIN[3][8] = {
+static const float OM_VGAIN[5][8] = {
     { 0.54f, 1.27f, 0.63f, 1.33f, 1.27f, 0.76f, 0.56f, 1.00f },   /* A: FLUTE HARPSI HORN REED STRINGS VOX VIBES BASS */
     { 0.60f, 3.00f, 1.00f, 0.68f, 0.71f, 1.20f, 0.38f, 0.70f },   /* B: LOWREY CHIP PIANO PS-20 M.BOX AOL WARM HIGH */
     { 0.60f, 1.12f, 1.26f, 1.28f, 1.46f, 1.06f, 1.00f, 1.88f },   /* C: LOWREY FUZZ GLITCH FLICKER BURST CRUSH WASH STEPS */
+    { 0 },                                                         /* (3: POCKET, its own) */
+    { 1.25f, 1.25f, 1.25f, 1.20f, 1.35f, 1.20f, 1.00f, 1.00f },   /* WAVES: PWM LUSH RING BELL GROWL FOLDS PLUCK 5TH+OCT */
 };
+#define OM_MEL_GAIN 0.55f                          /* the Mellotron flute, when it's on (SAVE screen) */
 static const float OM_PGAIN[4] = { 0.82f, 1.00f, 1.00f, 1.75f };   /* POCKET: SINE SQUARE TRI SAW */
 static float g_om_shim = 0.35f;                   /* the harp's shimmer: 0.35 is FoMni's */
 static uint32_t g_om_vsel_ms = 0u;                /* when ALGORITHM last picked a bank (the screen shows it a moment) */
@@ -582,6 +589,7 @@ typedef struct {
     uint32_t om_layers;              /* OMNI: the one voice this note plays (with its bank) */
     float om_gain;                   /* ... and how loud (so every voice sits level with the harp) */
     int om_ch;                       /* ... a chord note (K3, CHD, sets its level) */
+    float om_kill;                   /* OMNI: given up for a new note - fading out over a few ms (1 down to 0), not cut */
 } NoteVoice;
 /* bank C state, per voice, so any of them can be on together */
 enum { CF_FZ_PH, CF_FZ_K, CF_FZ_KT, CF_FZ_DC, CF_FZ_GATE,
@@ -2665,7 +2673,7 @@ static void draw_bank_o_icon(uint32_t v, int is_on, uint16_t card_bg) {
     const int t = is_on ? (int)(g_icon_t & 0xFFFFu) : 0;
     const float lv = is_on ? g_om_glow : 0.0f;
     if (v == 0) {                                             /* the bank slot: a big letter, A B C or P */
-        int b = g_om_bsel & 3;
+        int b = g_om_bsel % OM_BSEL_N;
         int lit = lv > 0.03f;
         uint16_t c = is_on ? OM_BSEL_COL[b] : muted;
         uint16_t sh = is_on ? 0x2104u : 0x4208u;
@@ -7186,20 +7194,35 @@ static int g_om_pch[3];                          /* the chord they were all stru
 #ifndef LAYER_BIT
 #define LAYER_BIT(v)  (1u << (uint32_t)(v))
 #endif
+#define LAYER_MEL     (1u << 8)     /* Mellotron flute layer (not a voice button) */
 static int note_busy(const NoteVoice *nv);
+static int note_counts(const NoteVoice *nv);
 static volatile int g_max_notes;
 static void om_vnote(int n, int bank, uint32_t mask, float gain, int ring) {
     {   /* out of notes: free the quietest fading one for this (a string never takes a held
          * chord's note; a chord does, if nothing's fading) */
-        int busy = 0, fq = -1;
+        /* the last chord's notes, already let go, go first: they're being replaced anyway, and
+         * the strings still ringing from the strum ring on over the chord change */
+        int busy = 0, fq = -1, fc = -1;
         for (uint32_t q = 0u; q < MAX_NOTES; q++)
-            if (note_busy(&g_pool[q])) {
+            if (note_counts(&g_pool[q])) {
                 busy++;
-                if (!g_pool[q].active && !g_pool[q].sustained && (fq < 0 || g_pool[q].env < g_pool[fq].env)) fq = (int)q;
+                if (!g_pool[q].active && !g_pool[q].sustained) {
+                    if (g_pool[q].om_ch && (fc < 0 || g_pool[q].env < g_pool[fc].env)) fc = (int)q;
+                    if (fq < 0 || g_pool[q].env < g_pool[fq].env) fq = (int)q;
+                }
             }
+        if (fc >= 0) fq = fc;
         if (busy >= g_max_notes) {
-            if (fq >= 0) { g_pool[fq].env = 0.0f; g_pool[fq].active = 0; g_pool[fq].sustained = 0; }
+            if (fq >= 0) { g_pool[fq].om_kill = 1.0f; g_pool[fq].active = 0; g_pool[fq].sustained = 0; }   /* (it fades: no click) */
             else if (ring) return;
+            else {                                /* a chord note, and nothing fading: a held string
+                                                     (the Mellotron's) makes room - faded, not cut */
+                int hq = -1;
+                for (uint32_t q = 0u; q < MAX_NOTES; q++)
+                    if (note_counts(&g_pool[q]) && !g_pool[q].om_ch && (hq < 0 || g_pool[q].env < g_pool[hq].env)) hq = (int)q;
+                if (hq >= 0) { g_pool[hq].om_kill = 1.0f; g_pool[hq].active = 0; g_pool[hq].sustained = 0; }
+            }
         }
     }
     int sb = g_note_bank, sc = g_note_ch;
@@ -7220,12 +7243,14 @@ static void om_vnote(int n, int bank, uint32_t mask, float gain, int ring) {
 }
 static void om_pnote(int n, int ring) { om_vnote(n, 1, LAYER_BIT(VB_POCKET), 1.0f, ring); }   /* bank B's PIANO */
 /* the bank slot: A, B or C's voices as they're selected there, and how loud to play them */
-static int om_slot_bank(void) { return (g_om_on[0] && g_om_bsel < 3) ? g_om_bsel : -1; }
+static int om_slot_bank(void) { return (g_om_on[0] && g_om_bsel != 3) ? g_om_bsel : -1; }   /* A, B, C or WAVES */
+static int om_mel_on(void) { return g_mel_level > 0.005f; }   /* the Mellotron, on: it comes along (not with P) */
 static uint32_t om_slot_mask(float *gain) {
     int b = g_om_bsel;
     uint32_t m = 0u; float gs = 0.0f; int k = 0;
     for (uint32_t v = 0u; v < NUM_VOICES; v++)
         if (g_bank_voices[b][v]) { m |= LAYER_BIT(v); gs += OM_VGAIN[b][v]; k++; }
+    if (om_mel_on()) { m |= LAYER_MEL; gs += OM_MEL_GAIN; k++; }
     *gain = k ? 0.85f * (gs / (float)k) / sqrtf((float)k) : 0.0f;
     return m;
 }
@@ -7330,10 +7355,73 @@ static void om_pluck(int s, int n) {
     v->modamt = 1.0f - (float)i / 17.0f;
     v->shim_off = ((i & 1) ? 27 * i : 14 * i) % 360;
 }
-static void om_strum(int s) { om_pluck(s, g_om_harp_n[s]); }
 
 /* a key on OMNI (0..26, F3..G5), from the keys, MIDI or the sequencer */
 static const int8_t OM_PLATE[FM1_NOTE_KEYS] = { -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1, 0,-1, 1,-1, 2,-1, 3, 4,-1, 5,-1, 6, 7,-1, 8 };
+/* the Mellotron on the strum plate: each string's note held while its key is */
+#define OM_MEL_IDS (OM_NS + 128)                   /* per string: the FM-1's nine, then one per MIDI note */
+static int g_om_mel_q[OM_MEL_IDS], g_om_mel_t[OM_MEL_IDS];   /* the pool note and its serial (-1: none) */
+static void om_str_mel_off(int s);
+static int om_str_mel_on(int nn, int b, float g, int s) {
+    if (s < 0 || s >= OM_MEL_IDS) return 0;
+    om_str_mel_off(s);                         /* (the same string again: the last one lets go) */
+    g_last_nv = 0;
+    om_vnote(nn, b, LAYER_MEL, g, 1);
+    if (!g_last_nv || g_last_nv->om_layers != LAYER_MEL) { g_om_mel_q[s] = -1; return 0; }
+    g_last_nv->active = 1;                     /* held (not by HOLD: by its key) */
+    g_last_nv->stage = 1;
+    g_om_mel_q[s] = (int)(g_last_nv - g_pool);
+    g_om_mel_t[s] = (int)g_last_nv->t0;
+    return 1;
+}
+static void om_str_mel_off(int s) {
+    if (s < 0 || s >= OM_MEL_IDS) return;
+    int q = g_om_mel_q[s];
+    g_om_mel_q[s] = -1;
+    if (q < 0 || q >= (int)MAX_NOTES || (int)g_pool[q].t0 != g_om_mel_t[s]) return;   /* (already given up) */
+    g_pool[q].active = 0; g_pool[q].sustained = 0; g_pool[q].stage = 2;
+}
+/* a string struck: harp string slot s (0..8), at note n; id: whose Mellotron note it holds (the
+ * FM-1's string, or OM_NS + a MIDI note) */
+static void om_string(int s, int n, int id) {
+    om_pluck(s, n);
+    if (g_om_on[OMB_PIANO]) om_pnote(n, 1);
+    int b = om_slot_bank();
+    if (b >= 0) {                                /* the bank slot: that bank's voices play the string's note */
+        float g; uint32_t m = om_slot_mask(&g);
+        /* kept within C6 (the organ's voices - GLITCH's octave jumps, the crushers - turn harsh above
+         * where its keys reach), but the whole plate moves down together, so it still rises string by
+         * string, as the harp's and the piano's do */
+        int top = 0;
+        for (int q = 0; q < OM_NS; q++) if (g_om_harp_n[q] > top) top = g_om_harp_n[q];
+        int shift = 0;
+        const int lim = b == 2 ? 84 : 96;          /* (bank C to C6; the others to C7) */
+        while (top - shift > lim) shift += 12;
+        int nn = n - shift;
+        const int lim2 = b == 2 ? 84 : 108;        /* (a MIDI keyboard's strings above the plate: on up to C8, */
+        while (nn > lim2) nn -= 12;                /*  bank C still to C6) */
+        /* the Mellotron's string holds while its key is held (let go, it rings out as the others
+         * do); the bank's voices ring out at once, as the harp's strings */
+        uint32_t mv = m & ~LAYER_MEL;
+        if (mv) om_vnote(nn, b, mv, g, 1);
+        if (m & LAYER_MEL) om_str_mel_on(nn, b, g, id);
+    }
+}
+/* a MIDI keyboard's string s: the FM-1's nine (0..8) in the middle, and more on, both ways, on the
+ * chord's notes */
+static int om_string_note(int s) {
+    if (s >= 0 && s < OM_NS) return g_om_harp_n[s];
+    uint32_t pcs = 0u;
+    for (int q = 0; q < OM_NS; q++) pcs |= 1u << (g_om_harp_n[q] % 12);
+    int n = s < 0 ? g_om_harp_n[0] : g_om_harp_n[OM_NS - 1];
+    int steps = s < 0 ? -s : s - (OM_NS - 1);
+    for (int k = 0; k < steps; k++) {
+        do { n += s < 0 ? -1 : 1; } while (!(pcs & (1u << (((n % 12) + 12) % 12))));
+    }
+    while (n > 108) n -= 12;                     /* (to C8 ... */
+    while (n < 33) n += 12;                      /*  ... from A1) */
+    return n;
+}
 static void om_key(int idx, int down) {
     if (idx < 0 || idx >= (int)FM1_NOTE_KEYS) return;
     if (idx < 12) {                                  /* F3..E4: the chord's root */
@@ -7369,25 +7457,37 @@ static void om_key(int idx, int down) {
     case 25: g_om_octup = down; om_retune(); return;  /* F#5 held: an octave up */
     default: break;
     }
-    if (down && OM_PLATE[idx] >= 0) {                /* the white keys: the strum plate */
-        om_strum(OM_PLATE[idx]);
-        if (g_om_on[OMB_PIANO]) om_pnote(g_om_harp_n[OM_PLATE[idx]], 1);
-        int b = om_slot_bank();
-        if (b >= 0) {                                /* the bank slot: that bank's voices play the string's note */
-            float g; uint32_t m = om_slot_mask(&g);
-            int nn = g_om_harp_n[OM_PLATE[idx]];
-            while (nn > 84) nn -= 12;                /* kept within C6: the organ's voices (GLITCH's octave
-                                                         jumps, the crushers) turn harsh above where its keys reach */
-            if (m) om_vnote(nn, b, m, g, 1);
-        }
-    }
+    if (down && OM_PLATE[idx] >= 0) om_string(OM_PLATE[idx], g_om_harp_n[OM_PLATE[idx]], OM_PLATE[idx]);
+    if (!down && OM_PLATE[idx] >= 0) om_str_mel_off(OM_PLATE[idx]);
 }
-/* a MIDI or sequencer note on OMNI: as the key it falls on (below: a root; above: the top string) */
-static void om_midi(int note, int down) {
-    int idx = note - 53;
-    if (idx < 0) idx = ((note % 12) - 5 + 12) % 12;
-    if (idx >= (int)FM1_NOTE_KEYS) idx = 26;
-    om_key(idx, down);
+/* a MIDI or sequencer note on OMNI. Below F3: the chord's root (by its name, F to E as the FM-1's
+ * root keys). From F3 up, a strum plate as wide as the keyboard: the white keys are strings, one
+ * each (the FM-1's nine in the middle, more below and above, on the chord's notes); the black keys
+ * pick the chord type as the FM-1's do, in every octave (C# major, D# minor, F# 7th, G# m7, A# sus4),
+ * but every other F# (F#3, F#5 ...) lifts the chord an octave while held, as the FM-1's F#5 */
+#define OM_MIDI_SPLIT 53                          /* F3 */
+static void om_midi(int note, int down, int src) {
+    if (note < 0 || note > 127) return;
+    if (src == 2) {                              /* the sequencer: as the FM-1 key it was recorded from */
+        int idx = note - 53;
+        if (idx < 0) idx = ((note % 12) - 5 + 12) % 12;
+        if (idx >= (int)FM1_NOTE_KEYS) idx = 26;
+        om_key(idx, down);
+        return;
+    }
+    if (note < OM_MIDI_SPLIT) { om_key(((note % 12) - 5 + 12) % 12, down); return; }
+    static const int8_t WHITE[12] = { 0, -1, 1, -1, 2, 3, -1, 4, -1, 5, -1, 6 };   /* C..B: the white keys */
+    static const int8_t TYPE_KEY[12] = { -1, 20, -1, 22, -1, -1, 13, -1, 15, -1, 17, -1 };   /* the FM-1's type keys */
+    int pc = note % 12;
+    if (pc == 6 && (note / 12) % 2 == 0) { om_key(25, down); return; }   /* F#3, F#5 ...: held, the chord an octave up,
+                                                    as the FM-1's F#5 (F#4, F#6 ...: 7th, as its F#4) */
+    if (WHITE[pc] < 0) { om_key(TYPE_KEY[pc], down); return; }
+    int w = (note / 12 - 4) * 7 + WHITE[pc];     /* white keys counted from C3 (C3 0, F3 3, F4 10) */
+    int s = w - 10;                              /* (F4 to G5: the FM-1's nine, on the same keys as the FM-1's;
+                                                    F3 to E4 more below them, A5 up more above) */
+    int id = OM_NS + note;
+    if (down) om_string(((s % OM_NS) + OM_NS) % OM_NS, om_string_note(s), id);
+    else om_str_mel_off(id);
 }
 /* leaving OMNI, or coming back: the keys let go elsewhere never reached it */
 static void om_all_off(void) {
@@ -7570,7 +7670,7 @@ static const uint16_t NOTE_COST_E[NUM_VOICES] = { 95, 100, 80, 120, 70, 70, 190,
 #define OMNI_COST_CHORD 200            /* ... its chord and bass alone (the strings silent) (measured) */
 #define DRUM_COST2   90               /* a second beat on top (measured) */
 #define DRUM_COST    225              /* measured: a busy beat, about two bank A notes */
-static volatile int g_max_notes = (int)MAX_NOTES;
+static volatile int g_max_notes = ORGAN_NOTES;
 
 static int bank_note_cost(int bank, const int *von) {
     const uint16_t *cost = bank == 4 ? NOTE_COST_E : (bank == 2 ? NOTE_COST_C : (bank ? NOTE_COST_B : NOTE_COST_A));
@@ -7618,8 +7718,8 @@ static void update_note_cap(void) {
          * piano - whichever's dearer */
         static const int PIANO_ONLY[NUM_VOICES] = { 0, 0, 1, 0, 0, 0, 0, 0 };
         per_note = g_om_on[OMB_PIANO] ? bank_note_cost(1, PIANO_ONLY) : 68;
-        if (g_om_on[0] && g_om_bsel < 3) {
-            int c = bank_note_cost(g_om_bsel, g_bank_voices[g_om_bsel]);
+        if (g_om_on[0] && g_om_bsel != 3) {
+            int c = bank_note_cost(g_om_bsel, g_bank_voices[g_om_bsel]) + (om_mel_on() ? 78 : 0);
             if (c > per_note) per_note = c;
         }
         /* its own strings cost only while they play (HARP, or P in the bank slot) */
@@ -7631,7 +7731,8 @@ static void update_note_cap(void) {
     if (g_beat_sel[0] >= 0 && g_beat_sel[1] >= 0) budget -= DRUM_COST2;   /* two beats layered */   /* the drums take their share */
     int cap = budget / (per_note > 1 ? per_note : 1);
     if (cap < 2) cap = 2;
-    if (cap > (int)MAX_NOTES) cap = (int)MAX_NOTES;
+    const int most = g_bank == BANK_OMNI ? (int)MAX_NOTES - 2 : ORGAN_NOTES;   /* (OMNI: two left over, for notes fading out) */
+    if (cap > most) cap = most;
     g_max_notes = cap;
 }
 
@@ -7662,13 +7763,15 @@ static int steal_pick(void) {
 static int note_busy(const NoteVoice *nv) {
     return nv->active || nv->sustained || nv->env > 0.03f;
 }
+static int note_counts(const NoteVoice *nv) { return note_busy(nv) && nv->om_kill <= 0.0f; }   /* (a note fading out
+                                                    after being given up doesn't count against the polyphony) */
 
 /* is_midi = 0: note_idx is an FM-1 key (follows the octave buttons)
  * is_midi = 1: note_idx is a MIDI note number (plays at its true pitch) */
 static void note_on(int note_idx, int is_midi) {
     if (g_rhythm_ui && is_midi != 2 && g_note_bank < 0) { drum_note(note_idx, is_midi); return; }   /* keys and MIDI: drums; the sequencer: the bank underneath */
     if (g_bank == BANK_OMNI && g_note_bank < 0) {          /* OMNI: chords, the plate, the types */
-        if (is_midi) om_midi(note_idx, 1); else om_key(note_idx, 1);
+        if (is_midi) om_midi(note_idx, 1, is_midi); else om_key(note_idx, 1);
         return;
     }
     if (g_bank == BANK_POCKET && g_note_bank < 0) {        /* POCKET: its own engine */
@@ -7687,7 +7790,7 @@ static void note_on(int note_idx, int is_midi) {
     uint32_t chosen = 0u;
     float lowest = 999.0f;
     int busy = 0;
-    for (uint32_t s = 0u; s < MAX_NOTES; s++) busy += note_busy(&g_pool[s]);
+    for (uint32_t s = 0u; s < MAX_NOTES; s++) busy += note_counts(&g_pool[s]);
     int pick = (busy >= g_max_notes) ? steal_pick() : -1;
     if (pick >= 0) {
         chosen = (uint32_t)pick;                    /* (auto bass about: the bass goes last) */
@@ -7736,6 +7839,7 @@ static void note_on(int note_idx, int is_midi) {
     if (nv->lfsr == 0u) nv->lfsr = 1u;
     nv->age = 0.0f;
     nv->om_ch = 0;
+    nv->om_kill = 0.0f;
     nv->mph = 0.0f;
     nv->hop_left = 0;
     nv->hop_ratio = 2.0f;
@@ -7798,7 +7902,7 @@ static void note_off_ch(int note_idx, int is_midi, int ch) {
 }
 
 static void note_off(int note_idx, int is_midi) {
-    if (g_bank == BANK_OMNI && !g_rhythm_ui) { if (is_midi) om_midi(note_idx, 0); else om_key(note_idx, 0); }
+    if (g_bank == BANK_OMNI && !g_rhythm_ui) { if (is_midi) om_midi(note_idx, 0, is_midi); else om_key(note_idx, 0); }
     if (g_bank == BANK_POCKET) {
         int nt = is_midi ? note_idx : ((note_idx >= 0 && note_idx < 32 && g_pp_keymidi[note_idx]) ? g_pp_keymidi[note_idx] : 53 + note_idx + 12 * g_octave_shift);
         pp_note_off(nt);
@@ -8320,7 +8424,7 @@ static void process_controls(void) {
         int b = g_seq_bpm + (int)d_alg;
         g_seq_bpm = b < 40 ? 40 : (b > 240 ? 240 : b);
     } else if (d_alg != 0 && g_bank == BANK_OMNI && g_view == VIEW_HOME) {   /* OMNI: ALGORITHM picks the bank slot's bank */
-        g_om_bsel = (g_om_bsel + (d_alg > 0 ? 1 : 3)) % 4;
+        g_om_bsel = d_alg > 0 ? OM_BSEL_NEXT[g_om_bsel % OM_BSEL_N] : OM_BSEL_PREV[g_om_bsel % OM_BSEL_N];
         g_om_vsel_ms = g_tick_ms;
         g_prev_voice_on[0] = -1;                   /* (its card shows the new name) */
     } else if (d_alg != 0) {
@@ -8485,7 +8589,6 @@ static inline __attribute__((always_inline)) float poly_blep(float t, float dt) 
 #define LAYERS_MAIN   (LAYER_BIT(VOICE_FLUTE) | LAYER_BIT(VOICE_HARPSI) | LAYER_BIT(VOICE_HORN) | \
                        LAYER_BIT(VOICE_REED) | LAYER_BIT(VOICE_STRINGS))
 #define LAYERS_VIB    (LAYER_BIT(VOICE_VOX) | LAYER_BIT(VOICE_VIBES))
-#define LAYER_MEL     (1u << 8)     /* Mellotron flute layer (not a voice button) */
 static float g_mel_gain = 0.0f;     /* per block, from g_mel_level */
 
 /* Renders one note for every enabled layer at once and adds it (panned) into
@@ -9563,6 +9666,7 @@ enum { CE_0 = 8,
        CE_LFO = CE_0 + 8,                   /* + v: each voice's LFO */
        CE_L3 = CE_0 + 16,                  /* LUSH's third saw */
        CE_PK2 = CE_0 + 17,                 /* PLUCK's second filter pole (its first: CE_LFO + PLUCK) */
+       CE_F5R = CE_0 + 18,                 /* 5TH+OCT in OMNI: its fade-in (0 to 1) */
        CE_END };
 typedef char ce_fits[(CE_END <= 64) ? 1 : -1];
 
@@ -9610,6 +9714,7 @@ static void bank_e_prepare(NoteVoice *nv, uint32_t layers, float inc, int n, Ban
     if (age < 0.0001f) {                                       /* a fresh note: different start for each voice */
         for (uint32_t v = 0u; v < NUM_VOICES; v++) nv->cf[CE_LFO + v] = (float)((nv->lfsr >> (v * 3u)) & 7u) * 0.125f;
         nv->cf[CE_LFO + VE_PLUCK] = 0.0f; nv->cf[CE_PK2] = 0.0f;   /* (PLUCK's: its filter, from silence) */
+        nv->cf[CE_F5R] = 0.0f;
     }
     for (uint32_t v = 0u; v < NUM_VOICES; v++) {
         if (!(layers & LAYER_BIT(v))) continue;
@@ -9667,6 +9772,7 @@ static void bank_e_prepare(NoteVoice *nv, uint32_t layers, float inc, int n, Ban
     nv->age += blk_s;
 }
 
+static int g_om_rendering;                 /* (OMNI's notes being rendered) */
 static inline __attribute__((always_inline)) void render_bank_e(NoteVoice *nv, uint32_t layers, BankEBlock *be,
                                                                 float *pl, float *pr) {
     float *cf = nv->cf;
@@ -9717,6 +9823,11 @@ static inline __attribute__((always_inline)) void render_bank_e(NoteVoice *nv, u
                 float p5 = cf[CE_LFO + v] + 1.5f * be->inc[v]; if (p5 >= 1.0f) p5 -= 1.0f; cf[CE_LFO + v] = p5;
                 float p8 = 2.0f * p; p8 -= (float)(int)p8;
                 y = 0.35f * fast_sin(p) + 0.75f * fast_sin(p5) + 0.65f * fast_sin(p8);
+            }
+            if (g_om_rendering && cf[CE_F5R] < 1.0f) {        /* in OMNI: in over 3 ms - its three sines start
+                                                                mid-wave, and a chord change popped */
+                y *= cf[CE_F5R];
+                cf[CE_F5R] += 1.0f / 128.0f;
             }
             y *= be->amp[v];
             l += y * g_pan_l[v]; r += y * g_pan_r[v];
@@ -9868,7 +9979,10 @@ typedef struct {
     uint8_t usb_split, pad5[3];
     /* and again: POCKET */
     uint8_t pp_mode, pp_vol, pp_wave[7], pp_p1[7], pp_p2[7], pad6[3];
+    /* and again: OMNI (its four buttons, the bank slot's bank, the chord type, K2 to K4) */
+    uint8_t om_on[4], om_bsel, om_type, om_sus, om_chord, om_flt, pad7[3];
 } SavedState;
+#define STORE_PP_SIZE ((int)__builtin_offsetof(SavedState, om_on))
 #define STORE_SPLIT_SIZE ((int)__builtin_offsetof(SavedState, pp_mode))
 #define STORE_MO_SIZE ((int)__builtin_offsetof(SavedState, usb_split))
 #define STORE_GLOB_SIZE ((int)__builtin_offsetof(SavedState, mo_keys))
@@ -9908,6 +10022,11 @@ static void store_snapshot(SavedState *st) {
     st->pad6[1] = (uint8_t)(1.5f + g_beat_vol * 254.0f);    /* the drums' VOL and TONE (0: never saved) */
     st->pad6[2] = (uint8_t)(1.5f + g_beat_tone * 254.0f);
     st->seq_bpm = g_seq_bpm; st->seq_gate = g_seq_gate; st->seq_swing = g_seq_swing;
+    for (int i = 0; i < 4; i++) st->om_on[i] = (uint8_t)(g_om_on[i] ? 1 : 0);
+    st->om_bsel = (uint8_t)g_om_bsel; st->om_type = (uint8_t)g_om_type;
+    st->om_sus = (uint8_t)(g_om_sus * 255.0f + 0.5f); st->om_chord = (uint8_t)(g_om_chord * 255.0f + 0.5f);
+    st->om_flt = (uint8_t)(g_om_flt * 255.0f + 0.5f);
+    st->pad7[0] = 0xA5u;                         /* (an OMNI block was saved) */
 }
 
 static float store_unit(float x, float dflt) { return (x >= 0.0f && x <= 1.0f) ? x : dflt; }
@@ -9937,7 +10056,8 @@ static void store_load(void) {
             st.pp_wave[i] = g_pp_wave[i];
             st.pp_p1[i] = (uint8_t)(g_pp_p1[i] * 255.0f + 0.5f); st.pp_p2[i] = (uint8_t)(g_pp_p2[i] * 255.0f + 0.5f);
         }
-    } else if (got != (int)sizeof st) return;
+    } else if (got != (int)sizeof st && got != STORE_PP_SIZE) return;
+    if (got != (int)sizeof st) st.pad7[0] = 0u;     /* (from before OMNI was saved: its defaults) */
     if (st.magic != STORE_MAGIC || st.ver != STORE_VER) return;
     /* it always starts on the Lowrey bank (bank A); every bank keeps the
      * voice buttons you left on */
@@ -9974,6 +10094,12 @@ static void store_load(void) {
     }
     if (!plain_era) { g_pp_p1[PP_PLAIN] = 0.0f; g_pp_p2[PP_PLAIN] = 0.8f; g_pp_wave[PP_PLAIN] = 1u; }   /* Mono FM's old knobs don't carry over */
     for (int k = 0; k < 5; k++) if (st.bank_ch[k] >= 0 && st.bank_ch[k] <= 16) g_bank_ch[k] = st.bank_ch[k];
+    if (st.pad7[0] == 0xA5u) {                      /* OMNI as you left it */
+        for (int i = 0; i < 4; i++) g_om_on[i] = st.om_on[i] ? 1 : 0;
+        if (st.om_bsel < OM_BSEL_N) g_om_bsel = st.om_bsel;
+        if (st.om_type < OM_NTYPES) g_om_type = st.om_type;
+        g_om_sus = (float)st.om_sus / 255.0f; g_om_chord = (float)st.om_chord / 255.0f; g_om_flt = (float)st.om_flt / 255.0f;
+    }
     g_dseq_ver++;
     g_saved = st;
     g_saved_ok = 1;
@@ -10043,6 +10169,7 @@ void setup(void) {
         g_led_state[i] = -1;
     }
 
+    for (int i = 0; i < OM_MEL_IDS; i++) g_om_mel_q[i] = -1;
     store_load();                                /* what you had set before power-off */
 
     g_octave_shift = 0;
@@ -10086,10 +10213,14 @@ void audio(int32_t *out, int frames) {
     }
     g_audio_frames += (uint32_t)frames;
 
+    /* (off OMNI: a note it was fading out just stops) */
+    if (g_bank != BANK_OMNI)
+        for (uint32_t s = 0u; s < MAX_NOTES; s++)
+            if (g_pool[s].om_kill > 0.0f) { g_pool[s].om_kill = 0.0f; g_pool[s].env = 0.0f; g_pool[s].stage = 2; }
     /* more voices switched on while notes ring: stop the quietest extras */
     {
         int busy = 0;
-        for (uint32_t s = 0u; s < MAX_NOTES; s++) busy += note_busy(&g_pool[s]);
+        for (uint32_t s = 0u; s < MAX_NOTES; s++) busy += note_counts(&g_pool[s]);
         while (busy > g_max_notes) {
             uint32_t q = 0u;
             float lo = 999.0f;
@@ -10377,9 +10508,17 @@ void audio(int32_t *out, int frames) {
                 g_bank = (nv->bank >= 0 && nv->bank < 5 && nv->bank != BANK_RHYTHM) ? nv->bank : 1;
                 static float om_l[FM1_AUDIO_BLOCK], om_r[FM1_AUDIO_BLOCK];
                 for (int i = 0; i < frames; i++) { om_l[i] = 0.0f; om_r[i] = 0.0f; }
+                g_om_rendering = 1;
                 render_note_block(nv, nv->om_layers ? nv->om_layers : LAYER_BIT(VB_POCKET), lfo_buf, frames, atk_step, dec_coeff, om_l, om_r);
+                g_om_rendering = 0;
                 float og = nv->om_gain > 0.0f ? nv->om_gain : 1.0f;   /* (piano 1; the bank slot's: matched) */
                 if (nv->om_ch) og *= g_om_chord * (1.0f / 0.6f);      /* a chord note: at CHD's level */
+                if (nv->om_kill > 0.0f) {          /* given up for a new note: out in about 4 ms, not cut */
+                    float kg = nv->om_kill;
+                    for (int i = 0; i < frames; i++) { blk_l[i] += og * kg * om_l[i]; blk_r[i] += og * kg * om_r[i]; kg *= 0.975f; }
+                    nv->om_kill = kg;
+                    if (kg < 0.002f) { nv->om_kill = 0.0f; nv->env = 0.0f; nv->stage = 2; }
+                } else
                 for (int i = 0; i < frames; i++) { blk_l[i] += og * om_l[i]; blk_r[i] += og * om_r[i]; }
                 g_bank = snd_bank;
             } else
