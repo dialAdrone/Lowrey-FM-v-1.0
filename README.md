@@ -89,7 +89,7 @@ download the firmware file from the [latest release](https://github.com/dialAdro
 
 The vibes are strong with this one! Install at your own risk! I have tested this on my own FM1 and play it daily.
 
-(Au plugin and standalone version available here)[https://github.com/dialAdrone/LOWREY-FM-AU-Plugin]
+[AU plugin and standalone version available here](https://github.com/dialAdrone/LOWREY-FM-AU-Plugin)
 
 ## Credits and licence
 
