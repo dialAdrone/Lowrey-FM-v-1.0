@@ -105,3 +105,4 @@ The vibes are strong with this one! Install at your own risk! I have tested this
 - The effects (reverb, tape echo and tape) are from FMEL-1 too: its hall reverb after Felucca's (Leo Kuroshita, GPL-3.0), its plate after Dattorro.
 - The Pocket bank is based on the open sourece [Pocket Piano](https://github.com/critterandguitari/201-PocketPiano) created by Critter and Guitarri
 - OMNI's harp, chord and bass are based on FoMni by Charles Vestal (GPL-3.0), after Chordian (Jan125's OM-84 emulator, CC0).
+- I ain't no techie. The free claude account for educators did the coding, I brought the organ samples to analyze, the vibes, and the concepts.
