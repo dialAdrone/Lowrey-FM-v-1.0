@@ -18,7 +18,7 @@ Based on the Lowrey Teenie Genie Organ, Omnichord, Yamaha PS-20, and Critter and
 
 ## New in 1.2
 
-- **OMNI**, a whole new bank that plays like an Omnichord, strum plate and all. In addition to classic omnichord sounds you can please the voices selcted in each soundbank including the mellotron flute.
+- **OMNI**, a whole new bank that plays like an Omnichord, strum plate and all. In addition to classic omnichord sounds you can play the voices selected in each soundbank including the mellotron flute.
 - New **WAVES** voices: PWM, RING, BELL and PLUCK.
 - better effects borrowed from the amazing FMEL-1: reverb, tape echo and tape warmth.
 
