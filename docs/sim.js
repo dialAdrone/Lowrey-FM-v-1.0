@@ -1,6 +1,9 @@
 // Lowrey FM in the browser: lowrey.wasm is main.c with web_fm1.c (the FM-1's API).
 (async () => {
   const $ = (id) => document.getElementById(id);
+  // ?beta: the 1.3 beta (its own build, and its own settings in this browser)
+  const BETA = new URLSearchParams(location.search).has("beta");
+  const WASM = BETA ? "lowrey-beta.wasm" : "lowrey.wasm", STORE = BETA ? "lowrey-store-beta" : "lowrey-store";
   const BTN = { OCT_DOWN: 0, OCT_UP: 1, FX: 2, SCL: 3, ENV: 4, LFO: 5, EDIT: 6, GLO: 7, HOME: 8, SAVE: 9, ARP: 10, SEQ: 11, PLAY: 12, REC: 13 };
   const ENC = [["SELECT", 0, true], ["ALGORITHM", 1, true], ["PRESETS", 6, true], ["K1", 2], ["K2", 3], ["K3", 4], ["K4", 5]];
   let notes = 0, buttons = 0, ex = null, mem = null;
@@ -8,11 +11,11 @@
   // ---- the firmware
   const stub = new Proxy({}, { get: (_, name) => name === "random_get"
       ? (p, n) => { crypto.getRandomValues(new Uint8Array(mem.buffer, p, n)); return 0; } : () => 0 });
-  const { instance } = await WebAssembly.instantiateStreaming(fetch("lowrey.wasm"), { wasi_snapshot_preview1: stub });
+  const { instance } = await WebAssembly.instantiateStreaming(fetch(WASM), { wasi_snapshot_preview1: stub });
   ex = instance.exports; mem = ex.memory;
   if (ex._initialize) ex._initialize();
   try {                                          // the settings kept in this browser
-    const s = localStorage.getItem("lowrey-store");
+    const s = localStorage.getItem(STORE);
     if (s) { const b = Uint8Array.from(atob(s), (c) => c.charCodeAt(0)); new Uint8Array(mem.buffer, ex.sim_store(), ex.sim_store_size()).set(b.subarray(0, ex.sim_store_size())); }
   } catch (e) {}
   ex.sim_setup();
@@ -104,6 +107,6 @@
     $("start").remove(); requestAnimationFrame(draw);
   });
   setInterval(() => { try { if (ex.sim_store_dirty()) { const b = new Uint8Array(mem.buffer, ex.sim_store(), ex.sim_store_size());
-    let s = ""; for (let i = 0; i < b.length; i++) s += String.fromCharCode(b[i]); localStorage.setItem("lowrey-store", btoa(s)); } } catch (e) {} }, 2000);
+    let s = ""; for (let i = 0; i < b.length; i++) s += String.fromCharCode(b[i]); localStorage.setItem(STORE, btoa(s)); } } catch (e) {} }, 2000);
   draw();
 })();
