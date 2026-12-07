@@ -22,6 +22,11 @@ Based on the Lowrey Teenie Genie Organ, Omnichord, Yamaha PS-20, and Critter and
 - New **WAVES** voices: PWM, RING, BELL and PLUCK.
 - better effects borrowed from the amazing FMEL-1: reverb, tape echo and tape warmth.
 
+## New in 1.3 Beta 
+
+- You can select **1.3 Beta** in the installer or emulator to test out updated [Sequencer controls (1.3 beta)](https://github.com/dialAdrone/Lowrey-FM-v-1.0/releases/download/1.3beta/SEQUENCER_CONTROLS.2.md)
+- 1.3 includes the ability to save 16 sequences and 16 drum paterns
+
 ## The Sounds
 
 - **Bank A, is based on a Lowrey Teenie Genie top octave generator organ. :** flute, harpsichord, horn, reed, strings, vox, vibraphone and bass, stacked like organ stops, plus a Mellotron flute layer.
