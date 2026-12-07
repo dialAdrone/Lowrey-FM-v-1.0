@@ -27,6 +27,7 @@ Based on the Lowrey Teenie Genie Organ, Omnichord, Yamaha PS-20, and Critter and
 - You can select **1.3 Beta** in the installer or emulator to test out. This version has updated [Sequencer controls ](https://github.com/dialAdrone/Lowrey-FM-v-1.0/releases/download/1.3beta/SEQUENCER_CONTROLS.2.md)
 - 1.3 includes the ability to save 16 sequences and 16 drum paterns
 - fixed some popping sounds related to memory issues in omni mode when more that 4 voices are selected
+- I'll continue to tweak 1.3Beta before a final 1.3 release but the beta version has been fully tested on my fm1
 
 ## The Sounds
 
