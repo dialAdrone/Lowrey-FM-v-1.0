@@ -127,16 +127,16 @@ const isLoader = (id) => /^ota-/i.test(id.model);
 const isOurLoader = (id) => /^ota-.+_(58\d{3}|[49]\d\d)$/i.test(id.text);   // the update loader Lowrey FM's package carries (FM1 Studio's)
 const installable = (id) => onBoard(id) && !isLoader(id);   // (whatever it runs: the advice is said, the reader decides)
 
-// ---- which version: 1.2 (lowrey.json) or the 1.3 beta (lowrey-beta.json); ?beta in the address picks the beta
+// ---- which version: the 1.3 beta (lowrey-beta.json) by default, or 1.2 (lowrey.json); ?stable in the address picks 1.2
 function channel() {
   const r = document.querySelector('input[name="ver"]:checked');
-  return r ? r.value : "stable";
+  return r ? r.value : "beta";
 }
 (() => {
-  if (new URLSearchParams(location.search).has("beta")) {
-    const b = document.querySelector('input[name="ver"][value="beta"]');
-    if (b) b.checked = true;
-  }
+  const q = new URLSearchParams(location.search);
+  const want = q.has("stable") ? "stable" : "beta";
+  const b = document.querySelector('input[name="ver"][value="' + want + '"]');
+  if (b) b.checked = true;
   for (const r of document.querySelectorAll('input[name="ver"]')) r.addEventListener("change", () => loadMeta());
 })();
 // ---- the package: whole (its CRCs, its SHA-256 as published), and MEL for the chosen keyboard
