@@ -1,8 +1,8 @@
 // Lowrey FM in the browser: lowrey.wasm is main.c with web_fm1.c (the FM-1's API).
 (async () => {
   const $ = (id) => document.getElementById(id);
-  // ?beta: the 1.3 beta (its own build, and its own settings in this browser)
-  const BETA = new URLSearchParams(location.search).has("beta");
+  // the 1.3 beta by default (its own build, and its own settings in this browser); ?stable: 1.2
+  const BETA = !new URLSearchParams(location.search).has("stable");
   const WASM = BETA ? "lowrey-beta.wasm" : "lowrey.wasm", STORE = BETA ? "lowrey-store-beta" : "lowrey-store";
   const BTN = { OCT_DOWN: 0, OCT_UP: 1, FX: 2, SCL: 3, ENV: 4, LFO: 5, EDIT: 6, GLO: 7, HOME: 8, SAVE: 9, ARP: 10, SEQ: 11, PLAY: 12, REC: 13 };
   const ENC = [["SELECT", 0, true], ["ALGORITHM", 1, true], ["PRESETS", 6, true], ["K1", 2], ["K2", 3], ["K3", 4], ["K4", 5]];

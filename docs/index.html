@@ -72,9 +72,9 @@ footer a { color: inherit; }
 <body>
 <main>
   <div class="top">
-    <h1>Lowrey FM <span id="vername" class="ver">1.2</span></h1>
+    <h1>Lowrey FM <span id="vername" class="ver">1.3 beta</span></h1>
     <p>The real firmware, running in your browser</p>
-    <a class="pill" id="vswitch" href="?beta">Try the 1.3 beta</a>
+    <a class="pill" id="vswitch" href="?stable">Play 1.2 (stable)</a>
     <a class="pill go" id="installlink" href="install/">Install on your FM-1</a>
     <a class="pill" href="https://github.com/dialAdrone/Lowrey-FM-v-1.0">GitHub</a>
   </div>
@@ -104,14 +104,13 @@ footer a { color: inherit; }
   </div>
   <footer>Lowrey FM, GPL-3.0 · built with <a href="https://fm1studio.com">FM1 Studio</a> by Tim Samshuijzen (GPL-3.0) · Mellotron M400S flute tapes by Taijiguy, non-commercial use.</footer>
 </main>
-<script>   /* which version: the stable one, or ?beta */
+<script>   /* which version: the 1.3 beta by default, or ?stable for 1.2 */
 (() => {
-  const beta = new URLSearchParams(location.search).has("beta");
-  if (!beta) return;
-  document.getElementById("vername").textContent = "1.3 beta";
-  const v = document.getElementById("vswitch"); v.textContent = "Back to 1.2"; v.href = "./";
-  document.getElementById("installlink").href = "install/?beta";
-  document.title = "Lowrey FM 1.3 beta";
+  const stable = new URLSearchParams(location.search).has("stable");
+  if (!stable) { document.title = "Lowrey FM 1.3 beta"; return; }
+  document.getElementById("vername").textContent = "1.2";
+  const v = document.getElementById("vswitch"); v.textContent = "Play the 1.3 beta"; v.href = "./";
+  document.getElementById("installlink").href = "install/?stable";
 })();
 </script>
 <script src="sim.js"></script>
