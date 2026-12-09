@@ -35,7 +35,8 @@
 
 /* ---------------- Constants & Brown Background + Dark Blue Card Palette (RGB565) ---------------- */
 #define NUM_VOICES           8u
-#define MAX_NOTES           10u   /* the note pool: OMNI may use all of it (its strings ring over chord changes) */
+#define MAX_NOTES           16u   /* the note pool: OMNI may use most of it (its strings ring over chord changes; a held
+                                       chord of the bank slot and the PIANO is six, and held strings on top) */
 #define ORGAN_NOTES          6    /* polyphony on the other banks (shared by all voice layers) */
 #define AOL_FLOOR 1.0e-4f   /* AOL: a tone's level when faded out (-80 dB) */
 
@@ -265,7 +266,8 @@ enum {
     VIEW_FACE,    /* (unused: the big pictures were here; holding FX now switches the TAPE) */
     VIEW_DSEQ,    /* hold SEQ on the RHYTHM bank: the drum sequencer */
     VIEW_GLOBAL,  /* hold GLO: MIDI channels */
-    VIEW_FX_TAPE  /* FX, the third time: TAPE (FMEL-1's) */
+    VIEW_FX_TAPE, /* FX, the third time: TAPE (FMEL-1's) */
+    VIEW_FX_WARM  /* FX, the fourth time: WARMTH (a little amp) */
 };
 
 
@@ -312,6 +314,13 @@ static volatile int g_rhythm_ui = 0;          /* (audio side) the RHYTHM bank is
  * PLAY and REC; one bit a drum on each step */
 #define DSEQ_STEPS 32
 static uint16_t g_dseq[DSEQ_STEPS];
+#define DSEQ_PATS 16
+typedef struct { uint16_t s[DSEQ_STEPS]; uint8_t len, pad; } DseqPat;
+static DseqPat g_dseq_bank[DSEQ_PATS];
+static volatile int g_dseq_pat = 0, g_dseq_next = -1;
+static volatile uint16_t g_dseq_wipe = 0u;     /* EDIT + drum keys, playing: those drums go from each step reached */
+static volatile int g_dseq_erase = 0;          /* EDIT held alone, playing: each step reached is cleared */
+static void dseq_pat_switch(int p);
 static uint16_t g_dseq_skip[DSEQ_STEPS];      /* hits played early while recording: not again this time */
 static int g_dseq_len = 16;
 static volatile int g_dseq_play = 0, g_dseq_rec = 0;
@@ -339,6 +348,11 @@ static int g_note_ch = 0;
  * MIDI drum notes on channel 10; CLOCK: MIDI clock, and start/stop. Keys and
  * the sequencer go on channel 1, or in MULTI on their bank's channel. */
 static int g_mo_keys = 1, g_mo_seq = 1, g_mo_drums = 0, g_mo_clock = 1;
+/* OMNI's MIDI OUT (with KEYS on): NOTES - what you hear (the chord, the strings, the bass), each on
+ * its channel; or KEYS - the keys you press, in a MIDI keyboard's OMNI layout (a recording of it,
+ * sent back in, plays the same) */
+static int g_mo_om_keys = 0;                    /* 0 NOTES, 1 KEYS */
+static int g_mo_om_ch[3] = { 1, 1, 1 };         /* NOTES: the chord's, the strings', the bass's channel */
 /* USB SPLIT (GLOBAL): the organ in mono on the left, the drums (dry, in mono)
  * on the right - to record them on two tracks */
 static int g_usb_split = 0;
@@ -450,6 +464,8 @@ static const float OM_VGAIN[5][8] = {
     { 1.25f, 1.25f, 1.25f, 1.20f, 1.35f, 1.20f, 1.00f, 1.00f },   /* WAVES: PWM LUSH RING BELL GROWL FOLDS PLUCK 5TH+OCT */
 };
 #define OM_MEL_GAIN 0.55f                          /* the Mellotron flute, when it's on (SAVE screen) */
+#define OM_MEL_LIFT (0.7071f * 1.6f)               /* ... and in OMNI the flute itself +4 dB: it sat 3 dB under the other
+                                                      voices there, where in the banks it's level with them or over */
 static const float OM_PGAIN[4] = { 0.82f, 1.00f, 1.00f, 1.75f };   /* POCKET: SINE SQUARE TRI SAW */
 static float g_om_shim = 0.35f;                   /* the harp's shimmer: 0.35 is FoMni's */
 static uint32_t g_om_vsel_ms = 0u;                /* when ALGORITHM last picked a bank (the screen shows it a moment) */
@@ -495,13 +511,20 @@ static float g_mel_last = 0.90f;      /* its last level above 0: what holding SA
  * sends requests. */
 #define SEQ_STEPS 32                       /* up to 32; it starts at 16 */
 static uint8_t g_seq[SEQ_STEPS][4];       /* MIDI notes, 0 = none */
+static uint16_t g_seq_nlen[SEQ_STEPS][4];  /* each note's length in ticks (24 a step); 0: the gate (K3) */
+/* 16 patterns: the one playing lives in g_seq (and its length, gate and swing); the others here,
+ * their notes' lengths in quarter steps (6 ticks) */
+#define SEQ_PATS 16
+typedef struct { uint8_t n[SEQ_STEPS][4]; uint8_t q[SEQ_STEPS][4]; uint8_t len, gate, swing, pad; } SeqPat;
+static SeqPat g_seq_bank[SEQ_PATS];
+static int g_seq_pat = 0, g_seq_next = -1;   /* the pattern on; the one queued (-1: none) */
 static int g_seq_len = 16;
 static int g_seq_bpm = 110;
 static float g_seq_gate = 0.5f;           /* of a step */
 static float g_seq_swing = 0.0f;          /* 0 straight .. 1 a triplet feel */
 static volatile int g_seq_play = 0, g_seq_rec = 0;
 static volatile int g_seq_step = 0;       /* the step playing */
-static uint32_t g_seq_tick = 0u, g_seq_clk = 0u, g_seq_gate_left = 0u;
+static uint32_t g_seq_tick = 0u, g_seq_clk = 0u;
 static volatile int g_seq_cur = 0;        /* the step-recording cursor */
 static volatile uint32_t g_seq_ver = 0u;  /* bumped when the pattern changes (redraw) */
 static volatile int g_seq_req_play = -1;  /* loop() -> audio(): 1 start, 0 stop, -1 none */
@@ -528,6 +551,76 @@ static void tape_toggle(void) {
     } else {
         g_tape_drive = g_tape_last[0]; g_tape_wow = g_tape_last[1]; g_tape_flut = g_tape_last[2]; g_tape_hiss = g_tape_last[3];
     }
+}
+
+static volatile uint32_t g_any_note_sounding = 0u;
+/* ---- The CPU guard: the FM-1's own clock says how long each audio block took ----
+ * On the FM-1, FM1 Studio's platform (fm1-base) has a microsecond clock (plat_ticks24). Each block's time
+ * is measured; past 85% of the block's 5.8 ms, the most notes that can sound at once comes down a step
+ * (and OMNI's ringing strings with it), and past 92% the quietest note already fading is let go at once
+ * (out in a few ms, no click). After 2 s with the blocks under 70%, a step comes back. So it only limits
+ * anything when the FM-1 really is near its limit - whatever is playing. Elsewhere (the simulator, the
+ * plugin) there's no such clock: the cost model alone, as before. */
+#if defined(__has_include)
+#if __has_include("plat.h")
+#define LOWREY_CPU_CLOCK 1
+uint32_t plat_ticks24(void);                     /* fm1-base: 24 ticks a microsecond, free running */
+#endif
+#endif
+#define CPU_BLOCK_US 5805u                       /* a block of 256 frames */
+#define CPU_CUT_MAX  10
+static volatile int g_cpu_cut = 0;              /* notes taken off the most that can sound at once */
+static volatile int g_cpu_shed = 0;             /* 1: let the quietest fading note go, now */
+static volatile uint32_t g_cpu_us = 0u, g_cpu_pk = 0u;   /* the last block's time, and the peak (falling slowly) */
+static volatile int g_cpu_live = 0;             /* 1: the clock is there and has measured */
+static volatile int g_cpu_bonus = 0;            /* notes over the estimate: the FM-1 measured with room to spare */
+#define CPU_BONUS_MAX 6
+__attribute__((unused)) static void cpu_govern(uint32_t us) {
+    static int calm = 0, wait = 0;
+    g_cpu_live = 1;
+    g_cpu_us = us;
+    if (us > g_cpu_pk) g_cpu_pk = us; else g_cpu_pk -= (g_cpu_pk - us) / 128u;
+    if (wait > 0) wait--;
+    static int roomy = 0;
+    if (us > CPU_BLOCK_US * 80u / 100u) {           /* getting busy: the notes over the estimate go first */
+        roomy = 0;
+        if (g_cpu_bonus > 0 && wait == 0) { g_cpu_bonus--; wait = 6; }
+    } else if (!g_any_note_sounding) {
+        /* nothing playing: says nothing about what playing costs - what was learned stays as it is (left
+         * idle, the steps came back and the extra notes piled up: the first chords after it popped, until
+         * the guard had learned it all again) */
+    } else if (g_cpu_pk < CPU_BLOCK_US * 70u / 100u && g_cpu_cut == 0) {
+        if (++roomy >= 43 && g_cpu_bonus < CPU_BONUS_MAX) { g_cpu_bonus++; roomy = 0; }   /* (a quarter second under 70%, playing: one more) */
+    } else roomy = 0;
+    if (us > CPU_BLOCK_US * 85u / 100u) {
+        calm = 0;
+        if (wait == 0 && g_cpu_cut < CPU_CUT_MAX && g_cpu_bonus == 0) { g_cpu_cut++; wait = 6; }   /* (a step at most every 35 ms) */
+        if (us > CPU_BLOCK_US * 92u / 100u) g_cpu_shed = 1;
+    } else if (!g_any_note_sounding) {
+        /* (nothing playing: the steps stay) */
+    } else if (us < CPU_BLOCK_US * 70u / 100u) {
+        int need = g_cpu_pk < CPU_BLOCK_US / 2u ? 86 : 344;   /* (2 s calm, playing: a step back - half a second,
+                                                       well under half: a lighter sound since) */
+        if (++calm >= need && g_cpu_cut > 0) { g_cpu_cut--; calm = 0; }
+    } else calm = 0;
+}
+/* WARMTH: a little amp the organ plays into (0: off, the default). One knob, AMOUNT:
+ * a thrift-store combo's preamp pushed (soft, a little lopsided: even harmonics), its
+ * small speaker (no deep lows, the top rolling off as it drives, a bit more body in the
+ * low mids) and a touch of sag (loud chords pull it down, then it breathes back).
+ * Before the TAPE, the ECHO and the REVERB: the amp, then the four-track. Hold FX on its
+ * page: on (as you last had it) or off. */
+static float g_warm = 0.0f, g_warm_last = 0.4f;
+static int warm_is_on(void) { return g_warm > 0.004f; }
+static void warm_toggle(void) {
+    if (warm_is_on()) { g_warm_last = g_warm; g_warm = 0.0f; }
+    else g_warm = g_warm_last > 0.02f ? g_warm_last : 0.4f;
+}
+/* the amp's preamp: a rounded clip (a soft tanh), straight to about a third, flat past 3 */
+static inline float warm_sat(float x) {
+    if (x > 3.0f) x = 3.0f;
+    if (x < -3.0f) x = -3.0f;
+    return x * (27.0f + x * x) / (27.0f + 9.0f * x * x);
 }
 
 /* ---------------- Synth & FX DSP State ---------------- */
@@ -590,6 +683,9 @@ typedef struct {
     float om_gain;                   /* ... and how loud (so every voice sits level with the harp) */
     int om_ch;                       /* ... a chord note (K3, CHD, sets its level) */
     float om_kill;                   /* OMNI: given up for a new note - fading out over a few ms (1 down to 0), not cut */
+    float om_kfade;                  /* ... how fast, per sample (0.975: about 4 ms; 0.996: about 25 ms) */
+    uint8_t om_wait;                 /* OMNI: starts a block late (5.8 ms), while the notes it replaced fade out */
+    uint8_t om_soft;                 /* OMNI: the bank slot's chord - eases in (4 ms) straight to its held level */
 } NoteVoice;
 /* bank C state, per voice, so any of them can be on together */
 enum { CF_FZ_PH, CF_FZ_K, CF_FZ_KT, CF_FZ_DC, CF_FZ_GATE,
@@ -623,7 +719,6 @@ static volatile uint32_t g_scope_w = 0u;
 static uint32_t g_truck_step = 0u;
 
 /* Note-sounding flag aligned cleanly with audible note decay */
-static volatile uint32_t g_any_note_sounding = 0u;
 /* A key/MIDI note is down (or caught by HOLD), not just a decaying tail */
 static volatile uint32_t g_any_note_held = 0u;
 
@@ -810,6 +905,8 @@ static inline float tape_rnd(void) {
 /* ---------------- LED Tracking (Update Only on Change) ---------------- */
 static int g_led_state[FM1_NLED];
 static uint32_t g_tick_ms = 0u;
+static uint32_t g_mel_knob_ms = 0u, g_bpm_knob_ms = 0u;   /* PRESETS / ALGORITHM last turned (home: shown a moment) */
+#define KNOB_SHOW_MS 1200u
 static volatile uint32_t g_audio_frames = 0u; /* counted in audio(): the real clock */
 static uint32_t g_splash_start_ms = 0u;
 
@@ -834,8 +931,8 @@ static void update_leds(void) {
     set_led_if_changed(FM1_BTN_OCT_UP,   (g_octave_shift > 0) ? FM1_LED_ON : FM1_LED_OFF);
 
     set_led_if_changed(FM1_BTN_HOME, FM1_LED_OFF);   /* (HOME stays dark) */
-    set_led_if_changed(FM1_BTN_FX, (g_view == VIEW_FX_REVERB || g_view == VIEW_FX_DELAY || g_view == VIEW_FX_TAPE)
-                                   ? FM1_LED_ON : (tape_is_on() ? FM1_LED_MID : FM1_LED_OFF));   /* (a glow: TAPE on) */
+    set_led_if_changed(FM1_BTN_FX, (g_view == VIEW_FX_REVERB || g_view == VIEW_FX_DELAY || g_view == VIEW_FX_TAPE || g_view == VIEW_FX_WARM)
+                                   ? FM1_LED_ON : ((tape_is_on() || warm_is_on()) ? FM1_LED_MID : FM1_LED_OFF));   /* (a glow: TAPE or WARMTH on) */
     set_led_if_changed(FM1_BTN_SCL, g_hold_on ? FM1_LED_ON : FM1_LED_OFF);
     /* SAVE: lit on its screen; elsewhere a mid glow while the Mellotron flute is in */
     set_led_if_changed(FM1_BTN_SAVE, (g_view == VIEW_ENV_AD) ? FM1_LED_ON :
@@ -1081,9 +1178,9 @@ static void draw_splash_flag(int ripple) {
 }
 
 static void draw_splash_title_below_road(void) {
-    /* "Lowrey FM V 1.2" = 15 chars * 12px (scale 2) = 180px wide -> centered at x = 30 */
+    /* "Lowrey FM V 1.3" = 15 chars * 12px (scale 2) = 180px wide -> centered at x = 30 */
     fm1_lcd_fill_rect(0u, 188u, 240u, 52u, COL_BG_DEF);
-    draw_text_blit(30u, 194u, "Lowrey FM V 1.2", COL_GOLD_HI, COL_BG_DEF, 2u);
+    draw_text_blit(30u, 194u, "Lowrey FM V 1.3", COL_GOLD_HI, COL_BG_DEF, 2u);
 }
 
 /* Draws the static background elements of the splash screen ONCE to prevent SPI LCD flashing */
@@ -3566,10 +3663,10 @@ static void fx_plate(int k, const char *name, const char *val, float pos, uint16
 }
 static void draw_fx_page(void) {
     static uint32_t p_sig = 0u, p_gen = 0xFFFFFFFFu;
-    float vals[9] = { g_rev_mix, g_rev_decay, g_rev_tone, (float)g_rev_type, g_dly_mix, g_dly_time, g_dly_feedback, g_dly_tone,
-                      g_tape_drive + 3.0f * g_tape_wow + 9.0f * g_tape_flut + 27.0f * g_tape_hiss };
+    float vals[10] = { g_rev_mix, g_rev_decay, g_rev_tone, (float)g_rev_type, g_dly_mix, g_dly_time, g_dly_feedback, g_dly_tone,
+                      g_tape_drive + 3.0f * g_tape_wow + 9.0f * g_tape_flut + 27.0f * g_tape_hiss, g_warm };
     uint32_t sig = (uint32_t)g_view * 2654435761u;
-    for (int i = 0; i < 9; i++) sig = (sig ^ (uint32_t)(int32_t)(vals[i] * 1000.0f)) * 16777619u;
+    for (int i = 0; i < 10; i++) sig = (sig ^ (uint32_t)(int32_t)(vals[i] * 1000.0f)) * 16777619u;
     if (sig == p_sig && p_gen == (uint32_t)g_seq_screen_gen) return;
     p_sig = sig; p_gen = (uint32_t)g_seq_screen_gen;
 
@@ -3629,7 +3726,7 @@ static void draw_fx_page(void) {
         fx_plate(2, "REPEATS", v[2], g_dly_feedback, COL_APPLE_MD);
         fx_plate(3, "TONE", v[3], g_dly_tone, COL_APPLE_MD);
         draw_text_blit(16u, 214u, "K1-K4  FX: TAPE  HOME: BACK", COL_LEAF_HI, COL_STAGE_BG, 1u);
-    } else {
+    } else if (g_view == VIEW_FX_TAPE) {
         int on = (g_tape_drive + g_tape_wow + g_tape_flut + g_tape_hiss) > 0.004f;
         draw_text_blit(16u, 16u, "TAPE", COL_GOLD_HI, COL_STAGE_BG, 2u);
         draw_text_blit(112u, 22u, on ? "ON: WARMTH" : "OFF", on ? COL_GOLD : COL_DIM, COL_STAGE_BG, 1u);
@@ -3666,7 +3763,57 @@ static void draw_fx_page(void) {
         fx_plate(1, "WOW", v[1], g_tape_wow, COL_GOLD);
         fx_plate(2, "FLUTTER", v[2], g_tape_flut, COL_GOLD);
         fx_plate(3, "HISS", v[3], g_tape_hiss, COL_GOLD);
-        draw_text_blit(16u, 214u, "HOLD FX: ON/OFF  FX: BACK", COL_LEAF_HI, COL_STAGE_BG, 1u);
+        draw_text_blit(16u, 214u, "HOLD FX: ON/OFF  FX: WARMTH", COL_LEAF_HI, COL_STAGE_BG, 1u);
+    } else {
+        /* WARMTH: a little combo amp, its pilot light lit when it's on, and under it a wave
+         * going through it (rounder, and a little lopsided, as AMOUNT goes up) */
+        int on = warm_is_on();
+        float a = on ? g_warm : 0.0f;
+        draw_text_blit(16u, 16u, "WARMTH", COL_APPLE_HI, COL_STAGE_BG, 2u);
+        draw_text_blit(112u, 22u, on ? "ON: LITTLE AMP" : "OFF", on ? COL_APPLE_HI : COL_DIM, COL_STAGE_BG, 1u);
+        uint16_t wood = on ? COL_TRUCK_MD : blend565(COL_TRUCK_MD, COL_STAGE_BG, 0.5f);
+        uint16_t cloth = blend565(COL_INK, COL_TRUCK_SH, 0.55f);
+        fm1_lcd_fill_rect(62u, 36u, 116u, 76u, wood);                 /* the cabinet */
+        fm1_lcd_fill_rect(62u, 36u, 116u, 2u, COL_BORDER);
+        fm1_lcd_fill_rect(68u, 42u, 104u, 14u, COL_INK);              /* its control panel */
+        for (int k = 0; k < 4; k++) fm1_lcd_fill_rect(98u + (uint32_t)k * 16u, 46u, 6u, 6u, COL_DIM);   /* the knobs */
+        fm1_lcd_fill_rect(98u, 46u + (uint32_t)(5.0f - a * 5.0f), 6u, 1u, COL_INK);     /* (the first one turned up) */
+        fm1_lcd_fill_rect(76u, 46u, 7u, 7u, on ? COL_APPLE_MD : COL_APPLE_SH);        /* the pilot light */
+        if (on) fm1_lcd_fill_rect(78u, 48u, 3u, 3u, COL_APPLE_HI);
+        fm1_lcd_fill_rect(68u, 60u, 104u, 46u, cloth);                /* the grille cloth, woven */
+        for (int y = 62; y < 104; y += 4) fm1_lcd_fill_rect(70u, (uint32_t)y, 100u, 1u, blend565(cloth, COL_TRUCK_HI, 0.18f));
+        for (int x = 72; x < 170; x += 6) fm1_lcd_fill_rect((uint32_t)x, 61u, 1u, 44u, blend565(cloth, COL_INK, 0.35f));
+        uint16_t cone = blend565(cloth, COL_INK, 0.5f);                /* the speaker behind it */
+        for (int r = 20; r > 0; r -= 2) {
+            int w = r * 2, h = r * 2 - (r > 16 ? (r - 16) * 2 : 0);
+            uint16_t c = (r & 2) ? cone : blend565(cone, cloth, 0.5f);
+            if (r <= 6) c = blend565(COL_INK, COL_TRUCK_HI, on ? 0.15f + 0.5f * a : 0.1f);
+            fm1_lcd_fill_rect((uint32_t)(120 - w / 2), (uint32_t)(83 - h / 2), (uint32_t)w, (uint32_t)h, c);
+        }
+        fm1_lcd_fill_rect(108u, 32u, 24u, 4u, COL_GOLD_SH);           /* the handle */
+        draw_text_blit(136u, 104u, "LOWREY", COL_GOLD, wood, 1u);
+        /* the wave through it: two cycles of a sine at a chord's level */
+        float g = 1.0f + 5.0f * a * a, b = 0.12f * a, sb = warm_sat(b);
+        float mk = 1.0f / (1.0f + 3.05f * powf(a, 1.7f));
+        int py = -1;
+        for (int x = 16; x < 224; x += 2) {
+            float sv = rv_sine((uint32_t)(x - 16) * (4294967295u / 104u));
+            float y = (warm_sat(g * 0.35f * sv + b) - sb) * mk / 0.35f;
+            int yy = (int)base_y - 13 - (int)(y * 9.0f);
+            uint16_t c = on ? COL_APPLE_HI : COL_DIM;
+            if (py >= 0) {                                             /* (joined up) */
+                int y0 = py < yy ? py : yy, y1 = py < yy ? yy : py;
+                fm1_lcd_fill_rect((uint32_t)x, (uint32_t)y0, 2u, (uint32_t)(y1 - y0 + 2), c);
+            }
+            py = yy;
+        }
+        fm1_lcd_fill_rect(10u, base_y, 220u, 1u, COL_DIM);
+        fx_put_int(v[0], (int)(g_warm * 100.0f + 0.5f));
+        fx_plate(0, "AMOUNT", v[0], g_warm, COL_APPLE_MD);
+        draw_text_blit(74u, 166u, "PREAMP PUSHED,", COL_DIM, COL_STAGE_BG, 1u);
+        draw_text_blit(74u, 178u, "SMALL SPEAKER,", COL_DIM, COL_STAGE_BG, 1u);
+        draw_text_blit(74u, 190u, "A LITTLE SAG", COL_DIM, COL_STAGE_BG, 1u);
+        draw_text_blit(16u, 214u, "K1 AMOUNT  HOLD FX ON/OFF  FX BACK", COL_LEAF_HI, COL_STAGE_BG, 1u);
     }
 }
 
@@ -3738,13 +3885,32 @@ static void draw_mello_reels(uint32_t x0, uint32_t y0, int frame) {
     for (int x = cx[0]; x <= cx[1]; x++) g_blit_buf[11u * W + (uint32_t)x] = COL_TRUCK_HI;   /* the tape */
     fm1_lcd_blit(x0, y0, W, H, g_blit_buf, W * H);
 }
-static void draw_mello_strip(int on, int frame) {
-    if (!on) {
-        fm1_lcd_fill_rect(MELLO_X, MELLO_Y, 110u, 12u, COL_STAGE_BG);
+static void draw_mello_strip(int on, int frame, int show_level) {
+    if (!on && !show_level) {
+        fm1_lcd_fill_rect(MELLO_X, MELLO_Y, 89u, 12u, COL_STAGE_BG);
         return;
     }
-    draw_mello_reels(MELLO_X, MELLO_Y, frame);
+    if (on) draw_mello_reels(MELLO_X, MELLO_Y, frame);
+    else fm1_lcd_fill_rect(MELLO_X, MELLO_Y, 34u, 12u, COL_STAGE_BG);
+    if (show_level) {                              /* PRESETS just turned: its level */
+        char t[10];
+        int pc = (int)(g_mel_level * 100.0f + 0.5f);
+        if (pc <= 0) { t[0] = 'M'; t[1] = 'E'; t[2] = 'L'; t[3] = ' '; t[4] = 'O'; t[5] = 'F'; t[6] = 'F'; t[7] = ' '; t[8] = 0; }
+        else { t[0] = 'M'; t[1] = 'E'; t[2] = 'L'; t[3] = ' '; t[4] = (char)('0' + pc / 100); t[5] = (char)('0' + (pc / 10) % 10);
+               t[6] = (char)('0' + pc % 10); t[7] = '%'; t[8] = 0; }
+        draw_text_blit(MELLO_X + 40u, MELLO_Y + 2u, t, COL_BUBBLE_HI, COL_STAGE_BG, 1u);
+    } else
     draw_text_blit(MELLO_X + 40u, MELLO_Y + 2u, "MELLO ON", COL_BUBBLE_HI, COL_STAGE_BG, 1u);
+}
+/* between them: the tempo, for a moment after ALGORITHM turns it */
+#define BPM_X 112u
+static void draw_bpm_gap(int show) {
+    fm1_lcd_fill_rect(BPM_X - 2u, MELLO_Y, 20u, 12u, COL_STAGE_BG);
+    if (!show) return;
+    char t[4];
+    int b = g_seq_bpm;
+    t[0] = (char)(b >= 100 ? '0' + b / 100 : ' '); t[1] = (char)('0' + (b / 10) % 10); t[2] = (char)('0' + b % 10); t[3] = 0;
+    draw_text_blit(BPM_X, MELLO_Y + 2u, t, COL_GOLD_HI, COL_STAGE_BG, 1u);
 }
 /* the line's other half: TAPE ON, the same reels to its right */
 #define TAPESTRIP_X 130u
@@ -3865,6 +4031,18 @@ static void draw_scope_trace(void) {
 #define SEQ_CW 24u
 #define SEQ_CH (SEQ_BIG ? 38u : 26u)
 #define SEQ_SHOWN (SEQ_BIG ? 16 : 32)
+/* the sequencer screens: which pattern (PRESETS picks it), and the one queued */
+static void seq_draw_pat(int pat, int next) {
+    char t[20];
+    int i = 0;
+    const char *w = "PATTERN ";
+    while (*w) t[i++] = *w++;
+    t[i++] = (char)('0' + (pat + 1) / 10); t[i++] = (char)('0' + (pat + 1) % 10);
+    if (next >= 0) { t[i++] = ' '; t[i++] = '>'; t[i++] = ' '; t[i++] = (char)('0' + (next + 1) / 10); t[i++] = (char)('0' + (next + 1) % 10); }
+    t[i] = 0;
+    fm1_lcd_fill_rect(14u, 32u, 120u, 9u, COL_STAGE_BG);
+    draw_text_blit(16u, 33u, t, next >= 0 ? COL_GOLD_HI : COL_BUBBLE_HI, COL_STAGE_BG, 1u);
+}
 static void seq_draw_cell(int i, int playing, int cursor) {
     uint32_t x = SEQ_CX(i), y = SEQ_CY(i);
     int used = (i < g_seq_len);
@@ -3883,8 +4061,25 @@ static void seq_draw_cell(int i, int playing, int cursor) {
         if (p < 0) p = 0;
         if (p > 48) p = 48;
         uint32_t ny = y + SEQ_CH - 9u - (uint32_t)(p * (int)(SEQ_CH - 13u) / 48);
-        fm1_lcd_fill_rect(x + 3u + (uint32_t)k * 5u, ny, 4u, 4u, playing ? COL_GOLD_HI : COL_BUBBLE_MD);
+        uint32_t nx = x + 3u + (uint32_t)k * 5u;
+        uint32_t w = g_seq_nlen[i][k] > 24u ? x + SEQ_CW - 2u - nx : 4u;   /* (held on: out to the edge) */
+        fm1_lcd_fill_rect(nx, ny, w, 4u, playing ? COL_GOLD_HI : COL_BUBBLE_MD);
     }
+    /* notes from earlier steps still held through this one: a bar right across */
+    for (int j = 0; j < i; j++)
+        for (int k = 0; k < 4; k++) {
+            int nt = g_seq[j][k];
+            uint32_t l = g_seq_nlen[j][k];
+            if (!nt || l <= 24u * (uint32_t)(i - j)) continue;
+            int p = nt - 41;
+            if (p < 0) p = 0;
+            if (p > 48) p = 48;
+            uint32_t ny = y + SEQ_CH - 9u - (uint32_t)(p * (int)(SEQ_CH - 13u) / 48);
+            uint32_t left = l - 24u * (uint32_t)(i - j);             /* (ticks of it in this step and on) */
+            uint32_t w = left >= 24u ? SEQ_CW - 3u : (SEQ_CW - 3u) * left / 24u;
+            if (w < 2u) w = 2u;
+            fm1_lcd_fill_rect(x + 1u, ny + 1u, w, 2u, playing ? COL_GOLD_HI : COL_BUBBLE_MD);
+        }
 }
 /* ---- the drum sequencer screen: a row of lamps for each drum ---- */
 #define DSEQ_Y0 72u
@@ -4390,15 +4585,19 @@ static void render_screen(void) {
         }
 
         {
-            int mel_on = (g_mel_level > 0.005f) && g_bank != BANK_RHYTHM && g_bank != BANK_POCKET && g_bank != BANK_OMNI;   /* (no flute on the rhythm or POCKET banks) */
+            int mel_on = (g_mel_level > 0.005f) && g_bank != BANK_RHYTHM && g_bank != BANK_OMNI;   /* (no flute on the rhythm bank) */
             int frame = sounding ? (int)((g_tick_ms / 140u) & 3u) : 0;
-            int key = mel_on ? (sounding ? frame : 10) : -1;
-            static int prev_tape_key = -99;
-            if (g_prev_mello_key == -99) prev_tape_key = -99;   /* (the panel was repainted) */
+            int show_lv = g_mel_knob_ms && (g_tick_ms - g_mel_knob_ms) < KNOB_SHOW_MS && g_bank != BANK_RHYTHM && g_bank != BANK_OMNI;
+            int key = (mel_on ? (sounding ? frame : 10) : -1) + (show_lv ? 1000 + (int)(g_mel_level * 100.0f + 0.5f) * 20 : 0);
+            static int prev_tape_key = -99, prev_bpm_key = -99;
+            if (g_prev_mello_key == -99) { prev_tape_key = -99; prev_bpm_key = -99; }   /* (the panel was repainted) */
             if (key != g_prev_mello_key) {
                 g_prev_mello_key = key;
-                draw_mello_strip(mel_on, frame);
+                draw_mello_strip(mel_on, frame, show_lv);
             }
+            int show_bpm = g_bpm_knob_ms && (g_tick_ms - g_bpm_knob_ms) < KNOB_SHOW_MS && g_bank != BANK_RHYTHM && g_bank != BANK_OMNI;
+            int bkey = show_bpm ? g_seq_bpm : -1;
+            if (bkey != prev_bpm_key) { prev_bpm_key = bkey; draw_bpm_gap(show_bpm); }
             int tp_on = tape_is_on() && g_bank != BANK_RHYTHM;
             int tkey = tp_on ? (sounding ? frame : 10) : -1;
             if (tkey != prev_tape_key) {
@@ -4449,7 +4648,8 @@ static void render_screen(void) {
         static const char *ROW_NAME[5] = { "BANK A", "BANK B", "BANK C", "WAVES", "RHYTHM" };
         static const char *OUT_NAME[4] = { "KEYS", "SEQUENCER", "DRUMS", "CLOCK" };
         int outv[4] = { g_mo_keys, g_mo_seq, g_mo_drums, g_mo_clock };
-        int sig = g_midi_multi * 7 + g_glob_row * 131;
+        int sig = g_midi_multi * 7 + g_glob_row * 131 + g_mo_om_keys * 977;
+        for (int i = 0; i < 3; i++) sig = sig * 19 + g_mo_om_ch[i];
         for (int i = 0; i < 5; i++) sig = sig * 17 + g_bank_ch[ROW_BANK[i]];
         for (int i = 0; i < 4; i++) sig = sig * 3 + outv[i];
         sig = sig * 3 + g_usb_split;
@@ -4457,7 +4657,38 @@ static void render_screen(void) {
             p_gen = g_seq_screen_gen; p_sig = -1;
             fm1_lcd_fill_rect(8u, 8u, 224u, 224u, COL_STAGE_BG);
             draw_text_blit(16u, 12u, "GLOBAL", COL_GOLD_HI, COL_STAGE_BG, 2u);
-            draw_text_blit(14u, 218u, "SEL:CHOOSE K1:CHANGE HOLD GLO:BACK", COL_LEAF_HI, COL_STAGE_BG, 1u);
+        }
+        {   /* on the FM-1: the CPU guard's reading - the last block's share of its time, the recent peak, and
+             * how many notes the guard has taken off (none: nothing shown) */
+            static uint32_t c_ms = 0u;
+            static int c_key = -1, c_gen = -1;
+            if (g_cpu_live && ((g_tick_ms - c_ms) >= 300u || c_gen != g_seq_screen_gen)) {
+                c_ms = g_tick_ms;
+                int a = (int)(g_cpu_us * 100u / CPU_BLOCK_US), b = (int)(g_cpu_pk * 100u / CPU_BLOCK_US), k = g_cpu_cut - g_cpu_bonus;
+                if (a > 999) a = 999;
+                if (b > 999) b = 999;
+                int key = (a * 1000 + b) * 32 + k + 16;
+                if (key != c_key || c_gen != g_seq_screen_gen) {
+                    c_key = key; c_gen = g_seq_screen_gen;
+                    char t[24], n1[8], n2[8];
+                    fx_put_int(n1, a); fx_put_int(n2, b);
+                    int j = 0;
+                    const char *p1 = "CPU ";
+                    while (*p1) t[j++] = *p1++;
+                    for (const char *q = n1; *q; q++) t[j++] = *q;
+                    t[j++] = '%'; t[j++] = ' '; t[j++] = 'P'; t[j++] = 'K'; t[j++] = ' ';
+                    for (const char *q = n2; *q; q++) t[j++] = *q;
+                    t[j++] = '%';
+                    if (k != 0) {
+                        char n3[8]; fx_put_int(n3, k > 0 ? k : -k);
+                        t[j++] = ' '; t[j++] = k > 0 ? '-' : '+';
+                        for (const char *q = n3; *q; q++) t[j++] = *q;
+                    }
+                    t[j] = 0;
+                    fm1_lcd_fill_rect(104u, 14u, 126u, 10u, COL_STAGE_BG);
+                    draw_text_blit(110u, 16u, t, b >= 80 ? COL_APPLE_HI : COL_DIM, COL_STAGE_BG, 1u);
+                }
+            }
         }
         if (sig != p_sig) {
             p_sig = sig;
@@ -4490,11 +4721,25 @@ static void render_screen(void) {
             draw_text_blit(14u, y, "MIDI OUT", COL_DIM, COL_STAGE_BG, 1u);
             y += 12u;
             for (int i = 0; i < 4; i++) GLOB_LINE(OUT_NAME[i], outv[i] ? "ON" : "OFF", outv[i] ? COL_LEAF_HI : COL_DIM);
-            y += 4u;
-            draw_text_blit(14u, y, "USB AUDIO", COL_DIM, COL_STAGE_BG, 1u);
-            y += 13u;
-            GLOB_LINE("SPLIT", g_usb_split ? "L:ORGAN R:DRUMS" : "OFF", g_usb_split ? COL_LEAF_HI : COL_DIM);
+            GLOB_LINE("OMNI OUT", g_mo_om_keys ? "KEYS" : "NOTES", COL_GOLD_HI);
+            {
+                char cb[24] = "C";                     /* the chord's, the strings', the bass's channel */
+                int i = 1;
+                for (int k = 0; k < 3; k++) {
+                    int c = g_mo_om_ch[k];
+                    if (k) { cb[i++] = ' '; cb[i++] = k == 1 ? 'S' : 'B'; }
+                    if (c >= 10) cb[i++] = (char)('0' + c / 10);
+                    cb[i++] = (char)('0' + c % 10);
+                }
+                cb[i] = 0;
+                GLOB_LINE("OMNI CH", cb, g_mo_om_keys ? COL_DIM : COL_GOLD_HI);
+            }
+            GLOB_LINE("USB SPLIT", g_usb_split ? "L:ORGAN R:DRUMS" : "OFF", g_usb_split ? COL_LEAF_HI : COL_DIM);
             #undef GLOB_LINE
+            int nin_ = g_midi_multi ? 6 : 1;
+            fm1_lcd_fill_rect(10u, 216u, 220u, 12u, COL_STAGE_BG);
+            draw_text_blit(14u, 218u, g_glob_row == nin_ + 5 ? "K1:CHORD K2:STRUM K3:BASS CHANNEL"
+                                                             : "SEL:CHOOSE K1:CHANGE HOLD GLO:BACK", COL_LEAF_HI, COL_STAGE_BG, 1u);
         }
     } else if (g_view == VIEW_DSEQ) {
         static int p_play = -1, p_rec = -1, p_bpm = -1, p_len = -1, p_vol = -1, p_tone = -1;
@@ -4507,10 +4752,14 @@ static void render_screen(void) {
             p_ver = 0xFFFFFFFFu;
             fm1_lcd_fill_rect(8u, 8u, 224u, 224u, COL_STAGE_BG);
             draw_text_blit(16u, 16u, "DRUM SEQ", 0xFA8Au, COL_STAGE_BG, 2u);
-            draw_text_blit(14u, 190u, "SEL:DRUM  WHITE KEYS:STEPS", COL_GOLD, COL_STAGE_BG, 1u);
-            draw_text_blit(14u, 202u, "PLAY:START REC:LIVE HOLD REC:CLR", COL_GOLD, COL_STAGE_BG, 1u);
-            draw_text_blit(14u, 214u, "ALGO:BPM K2:LEN HOLD SEQ:BACK", COL_LEAF_HI, COL_STAGE_BG, 1u);
+            draw_text_blit(14u, 186u, "SEL:DRUM  WHITE KEYS:STEPS", COL_GOLD, COL_STAGE_BG, 1u);
+            draw_text_blit(14u, 197u, "PLAY:START REC:LIVE HOLD REC:CLR", COL_GOLD, COL_STAGE_BG, 1u);
+            draw_text_blit(14u, 208u, "ALGO:BPM K2:LEN PRESETS:PATTERN", COL_LEAF_HI, COL_STAGE_BG, 1u);
+            draw_text_blit(14u, 219u, "HOLD EDIT+DRUM:ERASE HOLD SEQ:BACK", COL_LEAF_HI, COL_STAGE_BG, 1u);
         }
+        static int p_pat = -9, p_next = -9;
+        if (p_ver == 0xFFFFFFFFu && p_play == -1) p_pat = -9;
+        if (g_dseq_pat != p_pat || g_dseq_next != p_next) { p_pat = g_dseq_pat; p_next = g_dseq_next; seq_draw_pat(p_pat, p_next); }
         int play = g_dseq_play, rec = g_dseq_rec;
         if (play != p_play || rec != p_rec) {
             p_play = play;
@@ -4590,10 +4839,13 @@ static void render_screen(void) {
             p_ver = 0xFFFFFFFFu;
             fm1_lcd_fill_rect(8u, 8u, 224u, 224u, COL_STAGE_BG);
             draw_text_blit(16u, 16u, "SEQUENCER", COL_GOLD_HI, COL_STAGE_BG, 2u);
-            draw_text_blit(14u, 196u, "PLAY:START/STOP  REC:RECORD", COL_GOLD, COL_STAGE_BG, 1u);
-            draw_text_blit(14u, 208u, "HOLD REC:CLEAR  SEL:STEP", COL_GOLD, COL_STAGE_BG, 1u);
-            draw_text_blit(14u, 220u, "HOLD SEQ, TAP HOME -> STAGE", COL_LEAF_HI, COL_STAGE_BG, 1u);
+            draw_text_blit(14u, 196u, "PLAY:GO  REC:REC  HOLD REC:CLEAR", COL_GOLD, COL_STAGE_BG, 1u);
+            draw_text_blit(14u, 208u, "EDIT:TIE  HOLD EDIT:ERASE  SEL:STEP", COL_GOLD, COL_STAGE_BG, 1u);
+            draw_text_blit(14u, 220u, "PRESETS:PATTERN  HOLD SEQ:BACK", COL_LEAF_HI, COL_STAGE_BG, 1u);
         }
+        static int p_pat = -9, p_next = -9;
+        if (p_ver == 0xFFFFFFFFu && p_play == -1) p_pat = -9;
+        if (g_seq_pat != p_pat || g_seq_next != p_next) { p_pat = g_seq_pat; p_next = g_seq_next; seq_draw_pat(p_pat, p_next); }
         int play = g_seq_play, rec = g_seq_rec;
         if (play != p_play || rec != p_rec) {
             p_play = play;
@@ -4649,7 +4901,7 @@ static void render_screen(void) {
                 p_cur = cur;
             }
         }
-    } else if (g_view == VIEW_FX_REVERB || g_view == VIEW_FX_DELAY || g_view == VIEW_FX_TAPE) {
+    } else if (g_view == VIEW_FX_REVERB || g_view == VIEW_FX_DELAY || g_view == VIEW_FX_TAPE || g_view == VIEW_FX_WARM) {
         draw_fx_page();
     }
 }
@@ -6503,7 +6755,7 @@ typedef struct {
     float metal;                /* mode 3: how much square-wave cluster against hiss */
     float att_ms, pan;
 } DrumDef;
-static const DrumDef DRUMS[NUM_DRUMS] = {
+static DrumDef DRUMS[NUM_DRUMS] = {
     /*   f1    amp    dec     f2    amp   dec    namp  ndec    nf     nq  mode metal att    pan */
     {   74.f, 0.72f, 240.f,   0.f, 0.0f,  0.f,  0.00f,   0.f,    0.f, 0.0f, 0, 0.0f, 0.f,  0.00f },  /* BASS DRUM: a round, ringing boom */
     {  190.f, 0.14f,  40.f,   0.f, 0.0f,  0.f,  0.95f, 150.f, 2600.f, 0.8f, 0, 0.0f, 1.f,  0.05f },  /* SNARE: mostly a "chh" of hiss */
@@ -6610,7 +6862,21 @@ static void drum_hit(int d, float vel) {
 static float dseq_step_len(void) { return 60.0f * (float)FM1_AUDIO_RATE / ((float)g_seq_bpm * 4.0f); }
 
 #define DSEQ_MAX 16
+static int g_dseq_edit_down = 0, g_dseq_edit_used = 0;
 static void drum_note(int note_idx, int is_midi) {
+    if (g_view == VIEW_DSEQ && g_dseq_edit_down) {   /* EDIT + a drum's key: that drum goes - from every step
+                                                        (stopped), or from each step reached while held */
+        int dd;
+        if (!g_dseq_rec && !is_midi) dd = white_step(note_idx) < 0 ? ((g_dseq_cur >= 0 && g_dseq_cur < NUM_DRUMS) ? g_dseq_cur : 0) : -1;
+        else { int m = is_midi ? note_idx - 53 : note_idx; dd = ((m % 12) + 12) % 12; }
+        if (dd < 0) {                                /* (step mode, a white key: its step, every drum) */
+            int st = white_step(note_idx);
+            if (st >= 0 && st < g_dseq_len) { g_dseq[st] = 0u; g_dseq_ver++; }
+        } else if (g_dseq_play) g_dseq_wipe |= (uint16_t)(1u << dd);
+        else { for (int i = 0; i < DSEQ_STEPS; i++) g_dseq[i] &= (uint16_t)~(1u << dd); g_dseq_ver++; }
+        g_dseq_edit_used = 1;
+        return;
+    }
     /* the drum sequencer without REC: step mode, like a Volca - the white keys
      * are the 16 steps of the drum picked with SELECT; a black key plays it */
     if (g_view == VIEW_DSEQ && !g_dseq_rec && !is_midi) {
@@ -6746,9 +7012,15 @@ static void render_drums(float *bl, float *br, int n) {
             if (g_dseq_acc >= dsl) {
                 g_dseq_acc = (g_dseq_acc > 1.0e8f) ? 0.0f : g_dseq_acc - dsl;
                 int st = g_dseq_step + 1;
-                if (st >= g_dseq_len) { st = 0; if (g_dseq_step >= 0) g_dseq_loops++; }
+                if (st >= g_dseq_len) {
+                    st = 0;
+                    if (g_dseq_step >= 0) g_dseq_loops++;
+                    if (g_dseq_next >= 0) { dseq_pat_switch(g_dseq_next); g_dseq_next = -1; }   /* a pattern queued: in at the top */
+                }
                 if (g_dseq_step < 0) g_dseq_loops = 0u;
                 g_dseq_step = st;
+                if (g_dseq_erase && g_dseq[st]) { g_dseq[st] = 0u; g_dseq_ver++; }          /* EDIT held: cleared as it passes */
+                if (g_dseq_wipe & g_dseq[st]) { g_dseq[st] &= (uint16_t)~g_dseq_wipe; g_dseq_ver++; }   /* EDIT + drum keys */
                 uint16_t h = (uint16_t)(g_dseq[st] & (uint16_t)~g_dseq_skip[st]);
                 g_dseq_skip[st] = 0u;
                 for (int d = 0; d < NUM_DRUMS; d++)
@@ -7069,7 +7341,9 @@ static void pp_render(float *bl, float *br, int n) {
  * bass in floating point; their waves and envelope shapes Chordian's (Jan125,
  * github.com/Jan125/pb.chordian, CC0 1.0). Nine strings for the nine plate keys,
  * the chord a triad, one bass; no drums or reverb of its own (Lowrey's are used). */
-static const float OMW_HARP_BASE[100] = {
+/* (these tables are read every sample: kept in RAM, not the flash - on the FM-1 the flash is read through a
+ * small cache, shared with the flute's tape and the WAVES tables) */
+static float OMW_HARP_BASE[100] = {
     -0.00266f, 0.08777f, 0.18882f, 0.27388f, 0.35537f, 0.42081f, 0.48144f, 0.52300f, 0.55629f, 0.58197f,
     0.60333f, 0.61264f, 0.61685f, 0.61537f, 0.60836f, 0.59744f, 0.58345f, 0.56607f, 0.55001f, 0.53169f,
     0.51361f, 0.49479f, 0.47017f, 0.44361f, 0.42593f, 0.40630f, 0.38623f, 0.36775f, 0.34250f, 0.32309f,
@@ -7081,7 +7355,7 @@ static const float OMW_HARP_BASE[100] = {
     -0.40513f, -0.39718f, -0.40593f, -0.46330f, -0.56800f, -0.68940f, -0.80868f, -0.91354f, -0.97598f, -0.99815f,
     -0.99494f, -0.95903f, -0.88775f, -0.79334f, -0.68826f, -0.56428f, -0.43958f, -0.31235f, -0.18632f, -0.05672f,
 };
-static const float OMW_HARP_MOD[100] = {
+static float OMW_HARP_MOD[100] = {
     0.03591f, 0.05333f, 0.00665f, -0.07080f, -0.20051f, -0.33095f, -0.45188f, -0.54887f, -0.61908f, -0.64957f,
     -0.64591f, -0.61414f, -0.55623f, -0.48737f, -0.43005f, -0.39239f, -0.35708f, -0.32986f, -0.31270f, -0.30772f,
     -0.31699f, -0.32549f, -0.31438f, -0.29113f, -0.27528f, -0.25266f, -0.22139f, -0.19135f, -0.15194f, -0.12423f,
@@ -7093,7 +7367,7 @@ static const float OMW_HARP_MOD[100] = {
     0.22462f, 0.21367f, 0.21425f, 0.26892f, 0.36992f, 0.48870f, 0.61436f, 0.71259f, 0.71137f, 0.59136f,
     0.40159f, 0.16527f, -0.05000f, -0.20454f, -0.28171f, -0.28334f, -0.23589f, -0.15229f, -0.06082f, 0.01612f,
 };
-static const float OMW_CHORD[100] = {
+static float OMW_CHORD[100] = {
     -0.02066f, -0.07349f, -0.11447f, -0.15546f, -0.17499f, -0.20789f, -0.22363f, -0.24069f, -0.24759f, -0.24786f,
     -0.24152f, -0.24213f, -0.22794f, -0.20883f, -0.19391f, -0.17264f, -0.14044f, -0.11041f, -0.08777f, -0.05341f,
     -0.02347f, 0.01569f, 0.05283f, 0.09225f, 0.13516f, 0.18604f, 0.22260f, 0.28229f, 0.33029f, 0.40244f,
@@ -7105,7 +7379,7 @@ static const float OMW_CHORD[100] = {
     -0.67249f, -0.89246f, -0.99982f, -0.60101f, -0.22653f, 0.16098f, 0.40948f, 0.53842f, 0.59985f, 0.61566f,
     0.60013f, 0.55948f, 0.50540f, 0.44528f, 0.38342f, 0.29938f, 0.23203f, 0.15576f, 0.09366f, 0.03244f,
 };
-static const float OMW_BASS_BASE[100] = {
+static float OMW_BASS_BASE[100] = {
     -0.00127f, 0.02153f, 0.05140f, 0.07860f, 0.10591f, 0.13052f, 0.15795f, 0.21062f, 0.30353f, 0.40509f,
     0.50274f, 0.59331f, 0.67504f, 0.74692f, 0.80934f, 0.86013f, 0.90257f, 0.93491f, 0.95844f, 0.97198f,
     0.97817f, 0.97783f, 0.97255f, 0.96099f, 0.94428f, 0.92447f, 0.89793f, 0.86889f, 0.83667f, 0.80436f,
@@ -7117,7 +7391,7 @@ static const float OMW_BASS_BASE[100] = {
     -0.77932f, -0.74148f, -0.70287f, -0.66264f, -0.62278f, -0.58182f, -0.54003f, -0.49791f, -0.45769f, -0.41586f,
     -0.37461f, -0.33490f, -0.29491f, -0.25536f, -0.21798f, -0.18131f, -0.14417f, -0.10862f, -0.07473f, -0.04269f,
 };
-static const float OMW_BASS_MOD[100] = {
+static float OMW_BASS_MOD[100] = {
     -0.00448f, -0.00705f, -0.00478f, -0.00391f, 0.00741f, 0.01567f, 0.03788f, 0.03105f, -0.00329f, -0.04752f,
     -0.07722f, -0.10576f, -0.11968f, -0.12832f, -0.13347f, -0.11799f, -0.09787f, -0.08222f, -0.08048f, -0.06319f,
     -0.03018f, -0.00641f, 0.01257f, 0.03627f, 0.04987f, 0.06188f, 0.07064f, 0.08970f, 0.10527f, 0.11141f,
@@ -7198,30 +7472,66 @@ static int g_om_pch[3];                          /* the chord they were all stru
 static int note_busy(const NoteVoice *nv);
 static int note_counts(const NoteVoice *nv);
 static volatile int g_max_notes;
+static volatile int g_max_notes_est = ORGAN_NOTES;   /* the same, without the CPU guard's extra notes */
+static uint32_t g_note_serial = 0u;
+/* the notes of the string (or chord) being struck now: never given up for each other. A string with the
+ * bank's voices and the flute is two notes, the voices' let go at once (ringing out) - so it was the
+ * first tail at hand when the flute's note came: only the flute was heard */
+static uint32_t g_om_fresh = 0xFFFFFFFFu;
+/* a note given up fades out: a tail fast (about 4 ms: its replacement waits for it), a note still
+ * held slowly (about 25 ms: at 4 ms a loud held note going sounded as a pop) */
+#define OM_FADE_FAST 0.975f
+#define OM_FADE_SLOW 0.996f
+static void om_fade_out(NoteVoice *v, float rate) { v->om_kill = 1.0f; v->om_kfade = rate; v->active = 0; v->sustained = 0; }      /* notes started from this serial on are protected */
+static int om_tail_ok(const NoteVoice *v) {      /* a note let go, that may make way */
+    return !v->active && !v->sustained && v->t0 < g_om_fresh;
+}
 static void om_vnote(int n, int bank, uint32_t mask, float gain, int ring) {
-    {   /* out of notes: free the quietest fading one for this (a string never takes a held
+    {
+        /* the notes already let go (the last chord's first, then the quietest) make way down to the estimate:
+         * the CPU guard's extra notes are for notes held (the chord, strings held), not for tails - a chord
+         * change's old chord fading under the new, or a fast strum's strings piling up, with a heavy stack
+         * went past the FM-1's time before the guard could see it */
+        for (;;) {
+            int busy = 0, fq = -1, fc = -1;
+            for (uint32_t q = 0u; q < MAX_NOTES; q++)
+                if (note_counts(&g_pool[q])) {
+                    busy++;
+                    if (om_tail_ok(&g_pool[q])) {     /* (the oldest: a string's voices and flute go together) */
+                        if (g_pool[q].om_ch && (fc < 0 || g_pool[q].t0 < g_pool[fc].t0)) fc = (int)q;
+                        if (fq < 0 || g_pool[q].t0 < g_pool[fq].t0) fq = (int)q;
+                    }
+                }
+            if (fc >= 0) fq = fc;
+            if (busy < g_max_notes_est || fq < 0) break;
+            om_fade_out(&g_pool[fq], OM_FADE_FAST);   /* (a tail: it fades, no click) */
+        }
+    }
+    {   /* out of notes: free the oldest fading one for this (a string never takes a held
          * chord's note; a chord does, if nothing's fading) */
         /* the last chord's notes, already let go, go first: they're being replaced anyway, and
-         * the strings still ringing from the strum ring on over the chord change */
+         * the strings still ringing from the strum ring on over the chord change. The oldest, not the
+         * quietest: the flute's tails fade slowly, the voices' fast - by quietness the voices always
+         * went first, and the flute drowned them out */
         int busy = 0, fq = -1, fc = -1;
         for (uint32_t q = 0u; q < MAX_NOTES; q++)
             if (note_counts(&g_pool[q])) {
                 busy++;
-                if (!g_pool[q].active && !g_pool[q].sustained) {
-                    if (g_pool[q].om_ch && (fc < 0 || g_pool[q].env < g_pool[fc].env)) fc = (int)q;
-                    if (fq < 0 || g_pool[q].env < g_pool[fq].env) fq = (int)q;
+                if (om_tail_ok(&g_pool[q])) {
+                    if (g_pool[q].om_ch && (fc < 0 || g_pool[q].t0 < g_pool[fc].t0)) fc = (int)q;
+                    if (fq < 0 || g_pool[q].t0 < g_pool[fq].t0) fq = (int)q;
                 }
             }
         if (fc >= 0) fq = fc;
         if (busy >= g_max_notes) {
-            if (fq >= 0) { g_pool[fq].om_kill = 1.0f; g_pool[fq].active = 0; g_pool[fq].sustained = 0; }   /* (it fades: no click) */
+            if (fq >= 0) om_fade_out(&g_pool[fq], OM_FADE_FAST);   /* (a tail: it fades, no click) */
             else if (ring) return;
             else {                                /* a chord note, and nothing fading: a held string
                                                      (the Mellotron's) makes room - faded, not cut */
                 int hq = -1;
                 for (uint32_t q = 0u; q < MAX_NOTES; q++)
                     if (note_counts(&g_pool[q]) && !g_pool[q].om_ch && (hq < 0 || g_pool[q].env < g_pool[hq].env)) hq = (int)q;
-                if (hq >= 0) { g_pool[hq].om_kill = 1.0f; g_pool[hq].active = 0; g_pool[hq].sustained = 0; }
+                if (hq >= 0) om_fade_out(&g_pool[hq], OM_FADE_SLOW);   /* (held: out slowly) */
             }
         }
     }
@@ -7233,6 +7543,12 @@ static void om_vnote(int n, int bank, uint32_t mask, float gain, int ring) {
         g_last_nv->om_layers = mask;
         g_last_nv->om_gain = gain;
         g_last_nv->om_ch = !ring;                 /* a chord note: K3 (CHD) sets its level */
+        /* notes fading out for it (a chord change, a fast strum): it waits one block (5.8 ms) for them, so
+         * the old fading and the new starting don't both fall in one block - with a heavy stack, past the
+         * FM-1's time (a rare pop, playing fast) */
+        int fading = 0;
+        for (uint32_t q = 0u; q < MAX_NOTES; q++) if (g_pool[q].om_kill > 0.0f) fading = 1;
+        g_last_nv->om_wait = (uint8_t)fading;
         g_last_nv->env = 1.0f; g_last_nv->stage = 1;   /* struck at once (not the organ's attack) */
         if (ring) {                               /* a string: let go at once, it rings out - */
             g_last_nv->active = 0;                /* never held by HOLD (that's for the chord) */
@@ -7270,19 +7586,108 @@ static void om_piano_chord_off(void) {
 /* every voice that's on plays the chord with its own sound: the bank slot (A/B/C's
  * voices, held; P's wave, held), the PIANO (held), the HARP (plucked). The classic
  * organ chord (and the bass) is CHORD's. K3 (CHD) sets all their levels */
+static int g_om_struck;                            /* (set when the voices strike a chord) */
+/* the bank slot's chord notes as struck (their serials), for a legato chord change */
+static uint32_t g_om_slot_t0[3];
+static int g_om_slot_n = 0;
+/* voices with a strike of their own: on a legato change they strike again (the note slides on) */
+static uint32_t om_plucky_mask(int b) {
+    return b == 0 ? LAYER_BIT(1) :                                  /* A: HARPSI */
+           b == 1 ? (LAYER_BIT(VB_MBOX) | LAYER_BIT(VB_PHONE)) :     /* B: M.BOX, AOL */
+           b == 2 ? LAYER_BIT(VC_BURST) :                            /* C: BURST */
+           b == 4 ? (LAYER_BIT(VE_BELL) | LAYER_BIT(VE_PLUCK)) : 0u; /* WAVES: BELL, PLUCK */
+}
+/* a held chord note moves to a new note: same note, same level and phase - only the pitch changes (the
+ * flute's tape too); a voice that's struck strikes again */
+static void om_note_slide(NoteVoice *nv, int n, int b) {
+    if (n < 0) n = 0;
+    if (n > 127) n = 127;
+    nv->note_idx = n;
+    if (nv->om_layers & LAYER_MEL) {
+        int t = n - 12;
+        if (t < 0) t = 0;
+        int zi = nv->mf_zone;
+        if (zi < 0 || zi >= (int)MF_NZONES) zi = 0;
+        nv->mf_rate = 0.25f * g_midi_inc[t] / g_midi_inc[MF_ZONE[zi].root] * MF_TUNE[zi];
+    }
+    if (nv->om_layers & om_plucky_mask(b)) {
+        nv->pluck_state = 1.0f;
+        nv->strike = nv->strike3 = 1.0f; nv->strike2 = 0.0f;
+        nv->age = 0.0f;
+    }
+}
+static void om_piano_chord_on(void);
+/* the chord changed while held: legato - the bank slot's chord (and P's) slides to the new notes rather
+ * than stopping and starting again (as the CHORD voice does). The PIANO and the HARP still strike it. If
+ * the slot's chord isn't all there as struck (a different size now, notes given up): struck as before */
+static void om_chord_change(void) {
+    static const int ORDER[3] = { 0, 2, 1 };
+    int b = om_slot_bank();
+    float g; uint32_t m = b >= 0 ? om_slot_mask(&g) : 0u;
+    int nb = (b >= 0 && m) ? (g_max_notes_est >= 5 ? 3 : 2) : 0;
+    NoteVoice *sv[3] = { 0, 0, 0 };
+    int ok = g_om_slot_n == nb;                  /* (no chord in the slot - CHORD, P, off: nothing to slide) */
+    for (int k = 0; k < nb && ok; k++) {
+        for (uint32_t q = 0u; q < MAX_NOTES; q++) {
+            NoteVoice *v = &g_pool[q];
+            if (v->t0 == g_om_slot_t0[k] && v->om_ch && (v->active || v->sustained) && v->om_kill <= 0.0f &&
+                v->om_layers == m && v->bank == b) { sv[k] = v; break; }
+        }
+        if (!sv[k]) ok = 0;
+    }
+    int pslot = g_om_on[0] && g_om_bsel == 3;
+    int pheld = pslot && g_omcp[0].st != OE_OFF && g_omcp[0].st != OE_REL;
+    if (!ok || (pslot && !pheld)) { om_piano_chord_on(); return; }
+    g_om_struck = 1;
+    if (pheld)                                   /* P: its chord slides too */
+        for (int i = 0; i < 3; i++) { g_omcp[i].note = g_om_chord_n[i]; g_omcp[i].inc = om_inc(g_omcp[i].note); }
+    for (int i = 0; i < 3; i++) g_om_pch[i] = g_om_chord_n[i];
+    for (int i = 0; i < 6; i++) g_om_pn[i] = 0;
+    int k = 0;
+    for (; k < nb; k++) { g_om_pn[k] = g_om_chord_n[ORDER[k]]; om_note_slide(sv[k], g_om_pn[k], b); }
+    /* the PIANO's chord: let go and struck again (a piano does) */
+    for (uint32_t q = 0u; q < MAX_NOTES; q++) {
+        NoteVoice *v = &g_pool[q];
+        if (!v->om_ch || !(v->active || v->sustained)) continue;
+        int slot = 0;
+        for (int j = 0; j < nb; j++) if (v == sv[j]) slot = 1;
+        if (!slot) { v->active = 0; v->sustained = 0; v->stage = 2; }
+    }
+    int room = g_max_notes_est - 2 - k;
+    if (g_om_on[OMB_PIANO] && room > 0) {
+        int use = room < 3 ? room : 3;
+        for (int i = 0; i < use; i++) { g_om_pn[k] = g_om_chord_n[ORDER[i]]; om_pnote(g_om_pn[k++], 0); }
+    }
+    if (g_om_on[1]) for (int i = 0; i < 3; i++) om_pluck(OM_NS + i, g_om_chord_n[i]);
+}
 static void om_piano_chord_on(void) {
+    g_om_struck = 1;
     om_piano_chord_off();
     for (int i = 0; i < 3; i++) g_om_pch[i] = g_om_chord_n[i];
     int b = om_slot_bank(), k = 0;
-    /* the bank slot's chord is always whole; the PIANO's takes only what's left after two
-     * notes are kept for strumming (with bank C's heavy voices the FM-1 has few: then
-     * the piano plays root and fifth, the root, or only the strum plate) */
+    /* the bank slot's chord is whole while there's room for it and two strings; with a heavy
+     * stack of voices (few notes) it's root and fifth, so the strum plate still sounds. The
+     * PIANO's takes only what's left after two notes are kept for strumming (then root and
+     * fifth, the root, or only the strum plate) */
     static const int ORDER[3] = { 0, 2, 1 };          /* root, fifth, then the third */
     if (b >= 0) {
         float g; uint32_t m = om_slot_mask(&g);
-        if (m) for (int i = 0; i < 3; i++) { g_om_pn[k] = g_om_chord_n[i]; om_vnote(g_om_pn[k++], b, m, g, 0); }
+        int nb = g_max_notes_est >= 5 ? 3 : 2;      /* (by the estimate: not the CPU guard's extra notes, which
+                                                       made a heavy stack's chord whole, and its change click) */
+        g_om_slot_n = 0;
+        if (m) for (int i = 0; i < nb; i++) {
+            g_om_pn[k] = g_om_chord_n[ORDER[i]];
+            g_last_nv = 0;
+            om_vnote(g_om_pn[k++], b, m, g, 0);
+            /* the bank's chord eases in to its held level: struck at the full level it decayed down
+             * to that, a harsh hit over the held chord (the CHORD voice comes in smoothly) */
+            if (g_last_nv) {
+                g_last_nv->om_soft = 1; g_last_nv->env = 0.0f; g_last_nv->stage = 0;
+                g_om_slot_t0[g_om_slot_n++] = g_last_nv->t0;   /* (for a legato change: these slide) */
+            }
+        }
     }
-    int room = g_max_notes - 2 - k;
+    int room = g_max_notes_est - 2 - k;
     if (g_om_on[OMB_PIANO] && room > 0) {
         int use = room < 3 ? room : 3;
         for (int i = 0; i < use; i++) { g_om_pn[k] = g_om_chord_n[ORDER[i]]; om_pnote(g_om_pn[k++], 0); }
@@ -7293,6 +7698,7 @@ static void om_piano_chord_on(void) {
             g_omcp[i].v = 1.0f; g_omcp[i].st = OE_DEC;
         }
     if (g_om_on[1]) for (int i = 0; i < 3; i++) om_pluck(OM_NS + i, g_om_chord_n[i]);
+    if (b < 0) g_om_slot_n = 0;
 }
 
 /* the chord changed: the chord and bass sounding move to it; ringing strings keep their notes */
@@ -7317,7 +7723,7 @@ static void om_retune(void) {
     if (g_omb.st != OE_OFF) { g_omb.note = g_om_bass_n + (g_om_bass_alt ? 7 : 0); g_omb.inc = om_inc(g_omb.note); }
     g_om_shim_rate = OM_SHIM_HZ[root % 12] * 360.0f / (float)FM1_AUDIO_RATE;
     if (g_om_gate && (g_om_pch[0] != g_om_chord_n[0] || g_om_pch[1] != g_om_chord_n[1] || g_om_pch[2] != g_om_chord_n[2]))
-        om_piano_chord_on();                     /* the voices strike the new chord */
+        om_chord_change();                       /* the voices move to the new chord (legato) */
 }
 static void om_chord_on(void) {
     for (int i = 0; i < 3; i++) {
@@ -7326,19 +7732,29 @@ static void om_chord_on(void) {
     }
 }
 static void om_chord_off(void) { for (int i = 0; i < 3; i++) if (g_omc[i].st != OE_OFF) g_omc[i].st = OE_REL; }
+static uint32_t g_om_bass_strikes = 0u;      /* (MIDI OUT: each bass note struck) */
 static void om_bass_on(int fifth, int oneshot) {
+    g_om_bass_strikes++;
     g_omb.note = g_om_bass_n + (fifth ? 7 : 0); g_omb.inc = om_inc(g_omb.note);
     g_omb.v = 1.0f; g_omb.st = oneshot ? OE_BDEC : OE_SUS;
 }
 static void om_bass_off(void) { if (g_omb.st != OE_OFF) g_omb.st = OE_REL; }
 static void om_release(void) { om_chord_off(); om_bass_off(); om_piano_chord_off(); g_om_gate = 0; g_om_bass_alt = 0; }
 #define OM_RING_MAX 6                             /* at most this many strings ringing (the FM-1's time) */
+#define OM_RING_MAX_BEAT 4                        /* ... with a beat going (the drums need the time) */
 static void om_pluck(int s, int n) {
     OmStr *v = &g_oms[s];
-    if (!v->on && s < OM_NS) {                       /* a seventh: the quietest one ringing makes way */
-        int n = 0, q = -1;
-        for (int i = 0; i < OM_NS; i++) if (g_oms[i].on) { n++; if (q < 0 || g_oms[i].v < g_oms[q].v) q = i; }
-        if (n >= OM_RING_MAX && q >= 0) g_oms[q].on = 0;
+    if (!v->on && s < OM_NS) {                       /* one too many: the quietest ones ringing make way */
+#ifdef LOWREY_CPU_CLOCK
+        int most = OM_RING_MAX - (g_cpu_cut < 3 ? g_cpu_cut : 3);   /* (the CPU guard: fewer, near the limit) */
+#else
+        int most = om_drums_going() ? OM_RING_MAX_BEAT : OM_RING_MAX;   /* (no clock: fewer under a beat) */
+#endif
+        for (int t = 0; t < 2; t++) {                /* (two at most a pluck: down to the beat's four a string at a time) */
+            int n = 0, q = -1;
+            for (int i = 0; i < OM_NS; i++) if (g_oms[i].on) { n++; if (q < 0 || g_oms[i].v < g_oms[q].v) q = i; }
+            if (n >= most && q >= 0) g_oms[q].on = 0; else break;
+        }
     }
     if (!v->on) { v->y1 = v->y2 = 0.0f; v->g = 0.0f; }
     v->on = 1;
@@ -7362,12 +7778,12 @@ static const int8_t OM_PLATE[FM1_NOTE_KEYS] = { -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1
 #define OM_MEL_IDS (OM_NS + 128)                   /* per string: the FM-1's nine, then one per MIDI note */
 static int g_om_mel_q[OM_MEL_IDS], g_om_mel_t[OM_MEL_IDS];   /* the pool note and its serial (-1: none) */
 static void om_str_mel_off(int s);
-static int om_str_mel_on(int nn, int b, float g, int s) {
+static int om_str_mel_on(int nn, int b, float g, int s, uint32_t mask) {
     if (s < 0 || s >= OM_MEL_IDS) return 0;
     om_str_mel_off(s);                         /* (the same string again: the last one lets go) */
     g_last_nv = 0;
-    om_vnote(nn, b, LAYER_MEL, g, 1);
-    if (!g_last_nv || g_last_nv->om_layers != LAYER_MEL) { g_om_mel_q[s] = -1; return 0; }
+    om_vnote(nn, b, mask, g, 1);
+    if (!g_last_nv || g_last_nv->om_layers != mask) { g_om_mel_q[s] = -1; return 0; }
     g_last_nv->active = 1;                     /* held (not by HOLD: by its key) */
     g_last_nv->stage = 1;
     g_om_mel_q[s] = (int)(g_last_nv - g_pool);
@@ -7383,7 +7799,9 @@ static void om_str_mel_off(int s) {
 }
 /* a string struck: harp string slot s (0..8), at note n; id: whose Mellotron note it holds (the
  * FM-1's string, or OM_NS + a MIDI note) */
+static void om_mo_string(int id, int note);
 static void om_string(int s, int n, int id) {
+    g_om_fresh = g_note_serial + 1u;            /* (this string's notes: none makes way for another) */
     om_pluck(s, n);
     if (g_om_on[OMB_PIANO]) om_pnote(n, 1);
     int b = om_slot_bank();
@@ -7403,9 +7821,64 @@ static void om_string(int s, int n, int id) {
         /* the Mellotron's string holds while its key is held (let go, it rings out as the others
          * do); the bank's voices ring out at once, as the harp's strings */
         uint32_t mv = m & ~LAYER_MEL;
-        if (mv) om_vnote(nn, b, mv, g, 1);
-        if (m & LAYER_MEL) om_str_mel_on(nn, b, g, id);
+        int busy = 0;
+        for (uint32_t q = 0u; q < MAX_NOTES; q++) busy += note_counts(&g_pool[q]);
+        if (mv && (m & LAYER_MEL) && g_max_notes - busy < 2) {
+            /* room for one note only (a big stack, or the CPU guard stepped down): the bank's voices and
+             * the flute as one note, held while the key is - rather than the flute's note taking the
+             * place of the voices' (only the flute heard) */
+            om_str_mel_on(nn, b, g, id, m);        /* (held while its key is, as the flute's own: then rings out) */
+        } else {
+            if (mv) om_vnote(nn, b, mv, g, 1);
+            if (m & LAYER_MEL) om_str_mel_on(nn, b, g, id, LAYER_MEL);
+        }
+        if (!g_om_on[1] && !g_om_on[OMB_PIANO]) n = nn;   /* (only the bank's voices: the note they play) */
     }
+    g_om_fresh = 0xFFFFFFFFu;
+    om_mo_string(id, n);
+}
+/* ---- OMNI's MIDI OUT, NOTES: what you hear, on each part's channel ---- */
+static uint8_t g_mo_om_str[OM_NS + 128];       /* a string's note sent, per its id (0: none) */
+static uint8_t g_mo_om_str_ch[OM_NS + 128];
+static int g_mo_om_chord[3] = { -1, -1, -1 }, g_mo_om_chord_ch = 0, g_mo_om_bass = -1, g_mo_om_bass_ch = 0;
+static uint32_t g_mo_om_bass_seen = 0u;
+static int mo_om_notes(void) { return g_mo_keys && !g_mo_om_keys && g_bank == BANK_OMNI && !g_rhythm_ui; }
+static void om_mo_string(int id, int note) {
+    if (!mo_om_notes() || id < 0 || id >= OM_NS + 128 || note < 0 || note > 127) return;
+    if (g_mo_om_str[id]) mo_off(g_mo_om_str_ch[id], g_mo_om_str[id]);
+    int ch = g_mo_om_ch[1];
+    mo_on(ch, note, 100);
+    g_mo_om_str[id] = (uint8_t)note; g_mo_om_str_ch[id] = (uint8_t)ch;
+}
+static void om_mo_string_off(int id) {
+    if (id < 0 || id >= OM_NS + 128 || !g_mo_om_str[id]) return;
+    mo_off(g_mo_om_str_ch[id], g_mo_om_str[id]);
+    g_mo_om_str[id] = 0;
+}
+/* each loop: the chord and the bass as they sound now (sent when they change) */
+static void om_mo_sync(void) {
+    int on = mo_om_notes();
+    int want[3] = { -1, -1, -1 };
+    if (on && g_om_gate && (g_om_on[OMB_CHORD] || (g_om_chord > 0.01f && (g_om_on[0] || g_om_on[1] || g_om_on[OMB_PIANO]))))
+        for (int i = 0; i < 3; i++) want[i] = g_om_chord_n[i];
+    int same = (g_mo_om_chord_ch == g_mo_om_ch[0]);
+    for (int i = 0; i < 3; i++) if (want[i] != g_mo_om_chord[i]) same = 0;
+    if (!same) {
+        for (int i = 0; i < 3; i++) if (g_mo_om_chord[i] >= 0) mo_off(g_mo_om_chord_ch, g_mo_om_chord[i]);
+        for (int i = 0; i < 3; i++) if (want[i] >= 0) mo_on(g_mo_om_ch[0], want[i], 100);
+        for (int i = 0; i < 3; i++) g_mo_om_chord[i] = want[i];
+        g_mo_om_chord_ch = g_mo_om_ch[0];
+    }
+    int bw = -1;                                   /* the bass: while it sounds (CHORD on) */
+    if (on && g_om_on[OMB_CHORD] && (g_omb.st == OE_SUS || g_omb.st == OE_BDEC || g_omb.st == OE_DEC)) bw = g_omb.note;
+    if (bw != g_mo_om_bass || g_om_bass_strikes != g_mo_om_bass_seen || g_mo_om_bass_ch != g_mo_om_ch[2]) {
+        if (g_mo_om_bass >= 0) mo_off(g_mo_om_bass_ch, g_mo_om_bass);
+        if (bw >= 0) mo_on(g_mo_om_ch[2], bw, 100);
+        g_mo_om_bass = bw; g_mo_om_bass_ch = g_mo_om_ch[2];
+        g_mo_om_bass_seen = g_om_bass_strikes;
+    }
+    if (!on)                                       /* (off OMNI, or NOTES off: nothing left hanging) */
+        for (int i = 0; i < OM_NS + 128; i++) om_mo_string_off(i);
 }
 /* a MIDI keyboard's string s: the FM-1's nine (0..8) in the middle, and more on, both ways, on the
  * chord's notes */
@@ -7431,9 +7904,10 @@ static void om_key(int idx, int down) {
             g_om_last_key = idx;
             g_om_root = (5 + idx) % 12;
             if (!g_om_gate) g_om_bass_alt = 0;
-            om_retune();
+            g_om_struck = 0;
+            om_retune();                             /* (sliding from another chord: this strikes the new one) */
             om_chord_on();
-            om_piano_chord_on();
+            if (!g_om_struck) om_piano_chord_on();   /* (... so not twice: that piled up notes, and they popped) */
             if (!om_drums_going()) om_bass_on(0, 0);   /* (with a beat: the bass plays on the kicks) */
             g_om_gate = 1;
         } else {
@@ -7458,7 +7932,7 @@ static void om_key(int idx, int down) {
     default: break;
     }
     if (down && OM_PLATE[idx] >= 0) om_string(OM_PLATE[idx], g_om_harp_n[OM_PLATE[idx]], OM_PLATE[idx]);
-    if (!down && OM_PLATE[idx] >= 0) om_str_mel_off(OM_PLATE[idx]);
+    if (!down && OM_PLATE[idx] >= 0) { om_str_mel_off(OM_PLATE[idx]); om_mo_string_off(OM_PLATE[idx]); }
 }
 /* a MIDI or sequencer note on OMNI. Below F3: the chord's root (by its name, F to E as the FM-1's
  * root keys). From F3 up, a strum plate as wide as the keyboard: the white keys are strings, one
@@ -7468,13 +7942,7 @@ static void om_key(int idx, int down) {
 #define OM_MIDI_SPLIT 53                          /* F3 */
 static void om_midi(int note, int down, int src) {
     if (note < 0 || note > 127) return;
-    if (src == 2) {                              /* the sequencer: as the FM-1 key it was recorded from */
-        int idx = note - 53;
-        if (idx < 0) idx = ((note % 12) - 5 + 12) % 12;
-        if (idx >= (int)FM1_NOTE_KEYS) idx = 26;
-        om_key(idx, down);
-        return;
-    }
+    (void)src;                                   /* (the sequencer's steps: recorded in this layout too) */
     if (note < OM_MIDI_SPLIT) { om_key(((note % 12) - 5 + 12) % 12, down); return; }
     static const int8_t WHITE[12] = { 0, -1, 1, -1, 2, 3, -1, 4, -1, 5, -1, 6 };   /* C..B: the white keys */
     static const int8_t TYPE_KEY[12] = { -1, 20, -1, 22, -1, -1, 13, -1, 15, -1, 17, -1 };   /* the FM-1's type keys */
@@ -7487,14 +7955,22 @@ static void om_midi(int note, int down, int src) {
                                                     F3 to E4 more below them, A5 up more above) */
     int id = OM_NS + note;
     if (down) om_string(((s % OM_NS) + OM_NS) % OM_NS, om_string_note(s), id);
-    else om_str_mel_off(id);
+    else { om_str_mel_off(id); om_mo_string_off(id); }
 }
 /* leaving OMNI, or coming back: the keys let go elsewhere never reached it */
 static void om_all_off(void) {
     g_om_keys = 0u; g_om_octup = 0;
     om_release();
+    for (int i = 0; i < OM_MEL_IDS; i++) { om_str_mel_off(i); om_mo_string_off(i); }   /* (strings held: let go - their
+                                                       keys' release goes to the bank switched to, never here) */
 }
 static void om_resync(void) {
+    /* back from the RHYTHM bank: strings whose keys were let go meanwhile let go now (a MIDI keyboard's too) */
+    for (int i = 0; i < OM_MEL_IDS; i++) {
+        int held = 0;
+        if (i < OM_NS) for (int k = 0; k < FM1_NOTE_KEYS; k++) if (OM_PLATE[k] == i && (fm1_in.notes & (1u << k))) held = 1;
+        if (!held) { om_str_mel_off(i); om_mo_string_off(i); }
+    }
     g_om_keys &= fm1_in.notes & 0xFFFu;
     if (!(fm1_in.notes & (1u << 25))) g_om_octup = 0;
     if (g_om_keys == 0u && !g_hold_on && g_om_gate) om_release();
@@ -7546,6 +8022,32 @@ static void om_span(float *bl, float *br, int n) {
         const float sk = s < OM_NS ? 1.0f : kc * 1.1f;   /* (the chord's strings: at CHD's level) */
         const float inc = v->inc, gl = v->pl * sk, gr = v->pr * sk;
         float pos1 = v->pos1, trem = 1.0f, inc1 = inc;
+        if (g2 == 0.0f) {                            /* (no P in the slot - the usual: the harp's wave alone, the
+                                                       same sums without the second wave's checks each sample) */
+            for (int j = 0; j < n; j++) {
+                if (!(j & 15)) {
+                    float c96 = (0.15f + 0.85f * e) * v->k;
+                    int ph = (int)g_om_shim_ph + v->shim_off;
+                    c = 1.0f - powf(1.0f - c96, cexp);
+                    float sh = g_om_sin3[ph % 360];
+                    m = (0.61f + 0.61f * sh) * v->modamt * sh_depth;
+                    trem = 1.0f - sh_trem * (0.5f + 0.5f * sh);
+                    inc1 = inc * (1.0f + sh_vib * sh);
+                }
+                int i1 = (int)pos1, i2 = i1 + 1 < 100 ? i1 + 1 : 0;
+                float f = pos1 - (float)i1;
+                float a = OMW_HARP_BASE[i1] + OMW_HARP_MOD[i1] * m, b = OMW_HARP_BASE[i2] + OMW_HARP_MOD[i2] * m;
+                float x1 = (a + (b - a) * f) * trem;
+                pos1 = om_adv(pos1, inc1);
+                y1 += c * (x1 - y1);
+                g += 0.05f * (e - g);
+                float o = (y1 * g1) * g;
+                bl[j] += o * gl; br[j] += o * gr;
+                pos = om_adv(pos, inc);
+                e -= sus_rate * (0.34f + 8.5f * e * e * e);
+                if (e <= 0.0f) { e = 0.0f; if (g < 1e-4f) { v->on = 0; break; } }
+            }
+        } else
         for (int j = 0; j < n; j++) {
             if (!(j & 15)) {                         /* every 16 samples: the filter and the shimmer */
                 float c96 = (0.15f + 0.85f * e) * v->k;
@@ -7586,6 +8088,14 @@ static void om_span(float *bl, float *br, int n) {
     const float gc = g_om_on[OMB_CHORD] ? 0.4f * cv : 0.0f, gb = g_om_on[OMB_CHORD] ? cv : 0.0f;   /* the classic chord, and the bass */
     for (int i = 0; i < 3; i++) {
         OmCv *v = &g_omc[i];
+        if (gc == 0.0f) {                            /* (CHORD off: only its envelope goes on - the sound was x 0) */
+            for (int j = 0; j < n && v->st != OE_OFF; j++) {
+                float e = om_env(v, 0);
+                v->g += 0.05f * (e - v->g);
+                v->pos = om_adv(v->pos, v->inc);
+            }
+            continue;
+        }
         for (int j = 0; j < n && v->st != OE_OFF; j++) {
             float e = om_env(v, 0);
             v->g += 0.05f * (e - v->g);
@@ -7616,6 +8126,13 @@ static void om_span(float *bl, float *br, int n) {
     }
     {
         OmCv *v = &g_omb;
+        if (gb == 0.0f)                              /* (CHORD off: the bass's envelope only, as the chord's) */
+            for (int j = 0; j < n && v->st != OE_OFF; j++) {
+                float e = om_env(v, 1);
+                v->g += 0.05f * (e - v->g);
+                v->pos = om_adv(v->pos, v->inc);
+            }
+        else
         for (int j = 0; j < n && v->st != OE_OFF; j++) {
             float e = om_env(v, 1);
             v->g += 0.05f * (e - v->g);
@@ -7665,6 +8182,9 @@ static const uint16_t NOTE_COST_E[NUM_VOICES] = { 95, 100, 80, 120, 70, 70, 190,
 #endif
 #define CPU_BASE     540              /* (FMEL-1's reverb and echo: +15, measured) */
 #define TAPE_COST    180              /* TAPE on (measured) */
+#define WARM_COST    100              /* WARMTH on (measured: a little over half the TAPE) */
+#define REV_COST     150              /* the REVERB, in CPU_BASE (measured: about 230; counted low)  */
+#define POCKET_COST  620              /* POCKET's engine, with room (its FM arp: 564 on bank B's scale) */
 #define OMNI_COST    750              /* OMNI's strings (six ringing at most), chord and bass (measured, with room to spare) */
 #define OMNI_COST_HCH 150              /* ... HARP's three chord strings */
 #define OMNI_COST_CHORD 200            /* ... its chord and bass alone (the strings silent) (measured) */
@@ -7703,6 +8223,9 @@ static int bank_note_cost(int bank, const int *von) {
     return per_note;
 }
 
+__attribute__((unused)) static int om_beat_on(void) {                  /* a beat or the drum pattern going (or about to) */
+    return g_beat_sel[0] >= 0 || g_beat_sel[1] >= 0 || g_dseq_play || g_beat[0] >= 0 || g_beat[1] >= 0;
+}
 static void update_note_cap(void) {
     int per_note = bank_note_cost(g_bank, g_voice_on);
     if (g_midi_multi)                               /* MULTI: the costliest bank that can be playing */
@@ -7713,30 +8236,70 @@ static void update_note_cap(void) {
             }
     if (g_mel_level > 0.005f) per_note += 78;
     int budget = CPU_BUDGET - CPU_BASE;
+    if (g_bank == BANK_POCKET) {                    /* POCKET: its own engine (its FM arp, the dearest: 564, measured
+                                                       here), and the pool only for the flute */
+        budget -= POCKET_COST;
+        per_note = 70 + 78;
+    }
     if (g_bank == BANK_OMNI) {                      /* OMNI: its strings, chord and bass, and the piano's notes */
         /* each of its notes: the bank slot's voices (as many as are selected there), or the
          * piano - whichever's dearer */
         static const int PIANO_ONLY[NUM_VOICES] = { 0, 0, 1, 0, 0, 0, 0, 0 };
         per_note = g_om_on[OMB_PIANO] ? bank_note_cost(1, PIANO_ONLY) : 68;
         if (g_om_on[0] && g_om_bsel != 3) {
-            int c = bank_note_cost(g_om_bsel, g_bank_voices[g_om_bsel]) + (om_mel_on() ? 78 : 0);
+            /* (in OMNI a note costs the FM-1 more than on its own bank - its own level, CHD, the
+             * filter: measured on the FM-1, half again) */
+            int nvs = 0;
+            for (int v = 0; v < NUM_VOICES; v++) nvs += g_bank_voices[g_om_bsel][v] ? 1 : 0;
+            int c = bank_note_cost(g_om_bsel, g_bank_voices[g_om_bsel]);
+            (void)nvs;
+            c += om_mel_on() ? 78 : 0;
+#ifndef LOWREY_OWN_MASTER
+            if (nvs >= 3) c = c * 27 / 20;             /* (a stack of three or more: x1.35 - on the FM-1, x1.5 didn't pop,
+                                                       x1.2 did. The CPU guard adds notes back where it measures room.
+                                                       (The simulator and the plugin: no such limit, no margin) */
+#ifndef LOWREY_CPU_CLOCK
+            else if (om_beat_on()) c = c * 6 / 5;      /* (no clock: one or two, under a beat, x1.2 - the flute, a bass and
+                                                       the drums together clicked on the FM-1) */
+#endif
+#endif
             if (c > per_note) per_note = c;
         }
         /* its own strings cost only while they play (HARP, or P in the bank slot) */
         budget -= (g_om_on[1] || (g_om_on[0] && g_om_bsel == 3)) ? OMNI_COST + (g_om_on[1] ? OMNI_COST_HCH : 0) : OMNI_COST_CHORD;
     }
     if (g_tape_drive + g_tape_wow + g_tape_flut + g_tape_hiss > 0.004f) budget -= TAPE_COST;
+    if (warm_is_on()) budget -= WARM_COST;
+    if (g_rev_mix <= 0.0005f) budget += REV_COST;   /* REVERB at MIX 0: not worked out, its time free */
     if (g_beat_sel[0] >= 0 || g_beat_sel[1] >= 0 || g_rhythm_ui || g_dseq_play ||
         (g_midi_multi && g_bank_ch[BANK_RHYTHM])) budget -= DRUM_COST;
     if (g_beat_sel[0] >= 0 && g_beat_sel[1] >= 0) budget -= DRUM_COST2;   /* two beats layered */   /* the drums take their share */
     int cap = budget / (per_note > 1 ? per_note : 1);
+    if (g_bank == BANK_OMNI) {                      /* OMNI: room to spare - at a chord change or a strum, notes
+                                                       fading out and new ones starting overlap for a moment (with a
+                                                       heavy stack of voices, right at the edge, the FM-1 popped) */
+#ifndef LOWREY_OWN_MASTER
+        int pn = per_note + per_note * 15 / 100;
+        cap = (budget - per_note) / (pn > 1 ? pn : 1);
+#endif
+        if (cap < 3) cap = 3;                       /* (a heavy stack's chord, root and fifth, and a string) */
+    }
     if (cap < 2) cap = 2;
     const int most = g_bank == BANK_OMNI ? (int)MAX_NOTES - 2 : ORGAN_NOTES;   /* (OMNI: two left over, for notes fading out) */
     if (cap > most) cap = most;
+    int est = cap;
+    cap += g_cpu_bonus;                             /* the CPU guard: the FM-1 measured with room - more notes */
+    if (cap > most) cap = most;
+    if (g_cpu_cut > 0) {                            /* the CPU guard: the FM-1 near its limit */
+        int floor = g_bank == BANK_OMNI ? 3 : 2;    /* (OMNI: a heavy stack's chord, root and fifth, and a string) */
+        if (floor > cap) floor = cap;
+        cap -= g_cpu_cut;
+        if (cap < floor) cap = floor;
+    }
+    g_max_notes_est = est < cap ? est : cap;
     g_max_notes = cap;
 }
 
-static uint32_t g_note_serial = 0u;
 
 /* Out of notes while the auto bass is playing: which one to give up. The bass
  * goes last. First the oldest note already fading out (let go), then an old
@@ -7758,12 +8321,22 @@ static int steal_pick(void) {
     return best;
 }
 /* AUTO BASS's zone: the FM-1's lowest 12 keys, or MIDI notes below C3 */
-#define AB_ZONE(q) (((q)->is_midi == 0 && (q)->note_idx < 12) || ((q)->is_midi == 1 && (q)->note_idx < 48))
+#define AB_ZONE(q) (((q)->is_midi == 0 && (q)->note_idx < 12) || ((q)->is_midi == 1 && (q)->note_idx < 53))   /* (MIDI: up through E3) */
 
 static int note_busy(const NoteVoice *nv) {
     return nv->active || nv->sustained || nv->env > 0.03f;
 }
-static int note_counts(const NoteVoice *nv) { return note_busy(nv) && nv->om_kill <= 0.0f; }   /* (a note fading out
+static int note_counts(const NoteVoice *nv) { return note_busy(nv) && nv->om_kill <= 0.0f; }
+/* can this note be faded out over a few ms (om_kill)? Where its sound goes through the fading path: OMNI's
+ * notes, and the organ banks' own notes (not POCKET's flute, an auto-bass note, or MULTI's other banks) */
+static int note_can_fade(const NoteVoice *nv) {
+    if (g_bank == BANK_OMNI) return 1;
+    if (g_bank == BANK_POCKET || nv->ab) return 0;
+    if (g_midi_multi && nv->bank != g_bank && nv->bank >= 0 && nv->bank < 5 && nv->bank != BANK_RHYTHM) return 0;
+    if (g_bank == 0 && g_voice_on[VOICE_BASS] && (g_beat[0] >= 0 || g_beat[1] >= 0 || g_dseq_play) &&
+        ((nv->is_midi == 0 && nv->note_idx < 12) || (nv->is_midi == 1 && nv->note_idx < 53))) return 0;   /* (AB_ZONE) */
+    return 1;
+}   /* (a note fading out
                                                     after being given up doesn't count against the polyphony) */
 
 /* is_midi = 0: note_idx is an FM-1 key (follows the octave buttons)
@@ -7778,6 +8351,12 @@ static void note_on(int note_idx, int is_midi) {
         int nt = is_midi ? note_idx : 53 + note_idx + 12 * g_octave_shift;
         if (!is_midi && note_idx >= 0 && note_idx < 32) g_pp_keymidi[note_idx] = nt;
         pp_note_on(nt);
+        if (g_mel_level > 0.005f) {                     /* the Mellotron flute, held with the key (not on the arp's steps) */
+            int sb = g_note_bank;
+            g_note_bank = 0;
+            note_on(note_idx, is_midi);
+            g_note_bank = sb;
+        }
         return;
     }
     if (note_idx < 0) note_idx = 0;
@@ -7797,10 +8376,17 @@ static void note_on(int note_idx, int is_midi) {
     } else if (busy >= g_max_notes) {
         /* at the cap: take over the quietest sounding note */
         for (uint32_t s = 0u; s < MAX_NOTES; s++) {
-            if (note_busy(&g_pool[s]) && g_pool[s].env < lowest) {
+            if (note_counts(&g_pool[s]) && g_pool[s].env < lowest) {
                 lowest = g_pool[s].env;
                 chosen = s;
             }
+        }
+        /* bank B with WARM on (a pure sine: cut, it pops): that note fades out over a few ms
+         * instead, and the new one takes a free place */
+        if (g_bank == 1 && g_voice_on[VB_WARM] && g_note_bank < 0 && note_busy(&g_pool[chosen]) && g_pool[chosen].env > 0.01f) {
+            g_pool[chosen].om_kill = 1.0f; g_pool[chosen].active = 0; g_pool[chosen].sustained = 0;
+            for (uint32_t s = 0u; s < MAX_NOTES; s++)
+                if (!note_busy(&g_pool[s]) && g_pool[s].om_kill <= 0.0f) { chosen = s; break; }
         }
     } else {
         for (uint32_t s = 0u; s < MAX_NOTES; s++) {
@@ -7839,7 +8425,8 @@ static void note_on(int note_idx, int is_midi) {
     if (nv->lfsr == 0u) nv->lfsr = 1u;
     nv->age = 0.0f;
     nv->om_ch = 0;
-    nv->om_kill = 0.0f;
+    nv->om_kill = 0.0f; nv->om_kfade = OM_FADE_FAST;
+    nv->om_wait = 0; nv->om_soft = 0;
     nv->mph = 0.0f;
     nv->hop_left = 0;
     nv->hop_ratio = 2.0f;
@@ -7930,58 +8517,201 @@ static void apply_hold_change(int hold_enabled) {
 
 /* the sequencer's own notes are note_on(note, 2): true pitch, kept apart
  * from the keys (0) and from MIDI (1) */
-static uint8_t g_seq_sounding[4];
-static uint8_t g_seq_out_ch[4];          /* MIDI OUT: the channel each went out on (0: not sent) */
-static int g_seq_chord_open = 0;
+#define SEQ_SND 16                         /* notes the sequencer has sounding (long ones overlap steps) */
+static uint8_t g_seq_sounding[SEQ_SND];
+static uint16_t g_seq_snd_left[SEQ_SND];   /* ticks left */
+static uint8_t g_seq_out_ch[SEQ_SND];      /* MIDI OUT: the channel each went out on (0: not sent) */
+/* g_seq_chord_open: step recording - 1 a chord going in, 2 notes being taken out (declared above) */
+static int g_seq_erase = 0;                 /* EDIT held while it plays: each step it reaches is cleared */
+static uint8_t g_seq_wipe[128];             /* EDIT + key while playing: that note goes from each step reached */
+static uint32_t g_seq_abs = 0u;             /* ticks since PLAY (for the lengths you hold, recording live) */
+static int16_t g_seq_rec_st[128];           /* recording live: where each held note went (step * 4 + slot, -1) */
+static uint32_t g_seq_rec_t0[128];
 
-static void seq_release(void) {
-    for (int k = 0; k < 4; k++) {
-        if (g_seq_sounding[k]) {
-            note_off(g_seq_sounding[k], 2);
-            if (g_seq_out_ch[k]) { mo_off(g_seq_out_ch[k], g_seq_sounding[k]); g_seq_out_ch[k] = 0; }
-            g_seq_sounding[k] = 0;
-        }
+static void seq_pat_store(int p) {           /* the pattern on, into the bank */
+    SeqPat *d = &g_seq_bank[p];
+    for (int i = 0; i < SEQ_STEPS; i++) for (int k = 0; k < 4; k++) {
+        d->n[i][k] = g_seq[i][k];
+        uint32_t q = (g_seq_nlen[i][k] + 3u) / 6u;
+        d->q[i][k] = (uint8_t)(g_seq_nlen[i][k] ? (q < 1u ? 1u : (q > 255u ? 255u : q)) : 0u);
     }
+    d->len = (uint8_t)g_seq_len;
+    d->gate = (uint8_t)(g_seq_gate * 100.0f + 0.5f);
+    d->swing = (uint8_t)(g_seq_swing * 100.0f + 0.5f);
+}
+static void seq_pat_fetch(int p) {           /* a pattern from the bank, on */
+    const SeqPat *d = &g_seq_bank[p];
+    for (int i = 0; i < SEQ_STEPS; i++) for (int k = 0; k < 4; k++) {
+        g_seq[i][k] = d->n[i][k] <= 127u ? d->n[i][k] : 0u;
+        g_seq_nlen[i][k] = (uint16_t)(d->q[i][k] * 6u);
+    }
+    g_seq_len = (d->len >= 1u && d->len <= SEQ_STEPS) ? d->len : 16;
+    g_seq_gate = (d->gate >= 10u && d->gate <= 100u) ? (float)d->gate / 100.0f : 0.5f;
+    g_seq_swing = d->swing <= 100u ? (float)d->swing / 100.0f : 0.0f;
+}
+static int g_seq_chord_open;
+static int g_seq_last_st;
+static void seq_pat_switch(int p) {
+    if (p < 0 || p >= SEQ_PATS || p == g_seq_pat) return;
+    seq_pat_store(g_seq_pat);
+    seq_pat_fetch(p);
+    g_seq_pat = p;
+    g_seq_chord_open = 0; g_seq_last_st = -1;
+    if (g_seq_cur >= g_seq_len) g_seq_cur = 0;
+    g_seq_ver++;
+}
+static void dseq_pat_switch(int p) {        /* (called on the audio side, at the bar, or here when stopped) */
+    if (p < 0 || p >= DSEQ_PATS || p == g_dseq_pat) return;
+    DseqPat *o = &g_dseq_bank[g_dseq_pat];
+    for (int i = 0; i < DSEQ_STEPS; i++) o->s[i] = g_dseq[i];
+    o->len = (uint8_t)g_dseq_len;
+    const DseqPat *n = &g_dseq_bank[p];
+    for (int i = 0; i < DSEQ_STEPS; i++) { g_dseq[i] = (uint16_t)(n->s[i] & 0x0FFFu); g_dseq_skip[i] = 0u; }
+    g_dseq_len = (n->len >= 1u && n->len <= DSEQ_STEPS) ? n->len : 16;
+    g_dseq_pat = p;
+    g_dseq_ver++;
+}
+static void seq_off_k(int k) {
+    if (!g_seq_sounding[k]) return;
+    note_off(g_seq_sounding[k], 2);
+    if (g_seq_out_ch[k]) { mo_off(g_seq_out_ch[k], g_seq_sounding[k]); g_seq_out_ch[k] = 0; }
+    g_seq_sounding[k] = 0;
+}
+static void seq_release(void) {
+    for (int k = 0; k < SEQ_SND; k++) seq_off_k(k);
 }
 static void seq_trigger(void) {
-    seq_release();
+    if (g_seq_erase) {                              /* EDIT held: this step goes */
+        for (int k = 0; k < 4; k++) { g_seq[g_seq_step][k] = 0; g_seq_nlen[g_seq_step][k] = 0; }
+        g_seq_ver++;
+    }
+    for (int k = 0; k < 4; k++)                     /* EDIT + a key, playing: that note goes from here */
+        if (g_seq[g_seq_step][k] && g_seq_wipe[g_seq[g_seq_step][k]]) { g_seq[g_seq_step][k] = 0; g_seq_nlen[g_seq_step][k] = 0; g_seq_ver++; }
+    uint16_t gate = (uint16_t)(24.0f * g_seq_gate + 0.5f);
+    if (!gate) gate = 1u;
     for (int k = 0; k < 4; k++) {
         uint8_t nt = g_seq[g_seq_step][k];
-        if (nt) {
-            g_seq_sounding[k] = nt;
-            note_on(nt, 2);
-            if (g_mo_seq) { int ch = mo_ch(); mo_on(ch, nt, 100); g_seq_out_ch[k] = (uint8_t)ch; }
+        if (!nt) continue;
+        for (int j = 0; j < SEQ_SND; j++) if (g_seq_sounding[j] == nt) seq_off_k(j);   /* (the same note again: struck afresh) */
+        int j = 0;
+        while (j < SEQ_SND && g_seq_sounding[j]) j++;
+        if (j == SEQ_SND) {                         /* (all sounding: the one nearest its end goes) */
+            j = 0;
+            for (int q = 1; q < SEQ_SND; q++) if (g_seq_snd_left[q] < g_seq_snd_left[j]) j = q;
+            seq_off_k(j);
         }
+        g_seq_sounding[j] = nt;
+        g_seq_snd_left[j] = g_seq_nlen[g_seq_step][k] ? g_seq_nlen[g_seq_step][k] : gate;
+        note_on(nt, 2);
+        if (g_mo_seq && !(g_bank == BANK_OMNI && !g_mo_om_keys)) { int ch = mo_ch(); mo_on(ch, nt, 100); g_seq_out_ch[j] = (uint8_t)ch; }
     }
-    g_seq_gate_left = (uint32_t)(24.0f * g_seq_gate + 0.5f);
-    if (!g_seq_gate_left) g_seq_gate_left = 1u;
 }
-static void seq_step_add(int st, int note) {
-    for (int k = 0; k < 4; k++) if (g_seq[st][k] == note) return;
-    for (int k = 0; k < 4; k++) if (!g_seq[st][k]) { g_seq[st][k] = (uint8_t)note; return; }
+static int seq_step_add(int st, int note) {        /* -> its slot (-1: the step is full) */
+    for (int k = 0; k < 4; k++) if (g_seq[st][k] == note) return k;
+    for (int k = 0; k < 4; k++) if (!g_seq[st][k]) { g_seq[st][k] = (uint8_t)note; g_seq_nlen[st][k] = 0; return k; }
+    return -1;
+}
+/* g_seq_last_st: step recording - the last step played into, ties extend it (declared above; -1 at start) */
+static uint8_t g_seq_held[128];                     /* step recording: the notes whose keys are down now */
+static int g_seq_end = -1;                          /* step recording, keys down: the step the held notes run to */
+static int g_seq_edit_down = 0, g_seq_edit_used = 0;   /* EDIT down (on the sequencer screen); a key pressed with it */
+/* the held notes in the step being recorded: as long as from it to g_seq_end */
+static void seq_stretch_held(void) {
+    int st = g_seq_cur, n = g_seq_end - st + 1;
+    if (n < 1) n = 1;
+    for (int k = 0; k < 4; k++)
+        if (g_seq[st][k] && g_seq_held[g_seq[st][k]]) g_seq_nlen[st][k] = n > 1 ? (uint16_t)(24 * n) : 0u;
+    g_seq_ver++;
 }
 /* a note you played (MIDI number), from the keys or MIDI: recorded while REC is on */
 static void seq_rec_note(int note) {
-    if (!g_seq_rec || note < 1 || note > 127) return;
-    if (g_rhythm_ui) return;                        /* drum keys go to the drum sequencer */
-    if (g_seq_play) {                               /* into the step it falls on */
-        int st = (g_seq_tick < 12u) ? g_seq_step : (g_seq_step + 1) % g_seq_len;
-        seq_step_add(st, note);
-    } else {                                        /* step recording: a new chord clears the step */
-        if (!g_seq_chord_open) {
-            for (int k = 0; k < 4; k++) g_seq[g_seq_cur][k] = 0;
-            g_seq_chord_open = 1;
+    if (note < 1 || note > 127) return;
+    if (g_seq_edit_down && g_view == VIEW_SEQ) {       /* EDIT + a key: that note goes - from every step (stopped),
+                                                          or from each step the playhead reaches while it's held */
+        g_seq_edit_used = 1;
+        if (g_seq_play) g_seq_wipe[note] = 1;
+        else {
+            for (int i = 0; i < SEQ_STEPS; i++) for (int k = 0; k < 4; k++)
+                if (g_seq[i][k] == note) { g_seq[i][k] = 0; g_seq_nlen[i][k] = 0; }
+            g_seq_ver++;
         }
-        seq_step_add(g_seq_cur, note);
+        return;
     }
+    if (!g_seq_rec) return;
+    if (g_rhythm_ui) return;                        /* drum keys go to the drum sequencer */
+    if (g_seq_play) {                               /* into the step it falls on; how long you hold it, kept */
+        int st = (g_seq_tick < 12u) ? g_seq_step : (g_seq_step + 1) % g_seq_len;
+        int k = seq_step_add(st, note);
+        g_seq_rec_st[note] = (int16_t)(k >= 0 ? st * 4 + k : -1);
+        g_seq_rec_t0[note] = g_seq_abs - (st == g_seq_step ? g_seq_tick : 0u);
+    } else {
+        int had = 0;
+        for (int k = 0; k < 4; k++) if (g_seq[g_seq_cur][k] == note) had = 1;
+        if (g_seq_chord_open == 2 || (!g_seq_chord_open && had)) {   /* a note that's there: out it comes */
+            for (int k = 0; k < 4; k++) if (g_seq[g_seq_cur][k] == note) { g_seq[g_seq_cur][k] = 0; g_seq_nlen[g_seq_cur][k] = 0; }
+            g_seq_chord_open = 2;
+        } else {                                    /* step recording: a new chord replaces the step */
+            if (!g_seq_chord_open) {
+                for (int k = 0; k < 4; k++) { g_seq[g_seq_cur][k] = 0; g_seq_nlen[g_seq_cur][k] = 0; }
+                g_seq_chord_open = 1;
+            }
+            seq_step_add(g_seq_cur, note);
+            g_seq_last_st = g_seq_cur;
+            g_seq_held[note] = 1;
+            if (g_seq_end < g_seq_cur) g_seq_end = g_seq_cur;
+        }
+    }
+    g_seq_ver++;
+}
+/* a note let go, recording live: its length, as long as you held it */
+static void seq_rec_off(int note) {
+    if (note < 1 || note > 127) return;
+    g_seq_held[note] = 0;
+    g_seq_wipe[note] = 0;
+    if (g_seq_rec_st[note] < 0) return;
+    int st = g_seq_rec_st[note] / 4, k = g_seq_rec_st[note] % 4;
+    g_seq_rec_st[note] = -1;
+    if (!g_seq_play || !g_seq_rec || g_seq[st][k] != (uint8_t)note) return;
+    uint32_t held = g_seq_abs - g_seq_rec_t0[note];
+    uint32_t most = 24u * (uint32_t)g_seq_len;
+    if (held < 2u) held = 2u;
+    if (held > most) held = most;
+    g_seq_nlen[st][k] = (uint16_t)held;
+    g_seq_ver++;
+}
+/* EDIT on the sequencer screen. tap: a tie - the last step's notes go on through this one;
+ * hold: stopped, the step under the cursor is cleared; playing, each step it reaches */
+static void seq_tie(void) {
+    if (g_seq_play || g_seq_last_st < 0) return;
+    if (g_seq_chord_open == 1) {                    /* keys still down: only those notes go on, a step more */
+        if (g_seq_end < g_seq_len - 1) g_seq_end++;
+        seq_stretch_held();
+        return;
+    }
+    int st = g_seq_last_st;
+    for (int k = 0; k < 4; k++) {
+        if (!g_seq[st][k]) continue;
+        uint32_t l = g_seq_nlen[st][k] ? g_seq_nlen[st][k] : 24u;
+        l += 24u;
+        if (l > 24u * SEQ_STEPS) l = 24u * SEQ_STEPS;
+        g_seq_nlen[st][k] = (uint16_t)l;
+    }
+    for (int k = 0; k < 4; k++) { g_seq[g_seq_cur][k] = 0; g_seq_nlen[g_seq_cur][k] = 0; }   /* (the step it covers: empty) */
+    g_seq_cur = (g_seq_cur + 1) % g_seq_len;
+    g_seq_ver++;
+}
+static void seq_clear_step(int st) {
+    for (int k = 0; k < 4; k++) { g_seq[st][k] = 0; g_seq_nlen[st][k] = 0; }
+    if (g_seq_last_st == st) g_seq_last_st = -1;
     g_seq_ver++;
 }
 /* once per audio block */
 static void seq_run(int frames) {
     if (g_seq_req_clear) {
         g_seq_req_clear = 0;
-        for (int i = 0; i < SEQ_STEPS; i++) for (int k = 0; k < 4; k++) g_seq[i][k] = 0;
+        for (int i = 0; i < SEQ_STEPS; i++) for (int k = 0; k < 4; k++) { g_seq[i][k] = 0; g_seq_nlen[i][k] = 0; }
         g_seq_cur = 0;
+        g_seq_last_st = -1;
         g_seq_chord_open = 0;
         g_seq_ver++;
     }
@@ -7993,6 +8723,7 @@ static void seq_run(int frames) {
             g_seq_play = 1;
             g_seq_step = 0;
             g_seq_tick = 0u;
+            g_seq_abs = 0u;
             g_seq_clk = 0u;
             g_seq_chord_open = 0;
             mo_transport();                     /* MIDI start before its first note */
@@ -8018,8 +8749,16 @@ static void seq_run(int frames) {
         for (uint32_t s = 0u; s < MAX_NOTES && !held; s++)
             if (g_pool[s].active && g_pool[s].is_midi == 1) held = 1;
         if (!held || !g_seq_rec || g_seq_play) {
+            int was = g_seq_chord_open;
             g_seq_chord_open = 0;
-            if (!g_seq_play) g_seq_cur = (g_seq_cur + 1) % g_seq_len;
+            int end = g_seq_end >= g_seq_cur ? g_seq_end : g_seq_cur;
+            if (!g_seq_play && was == 1) {                 /* on past the chord, and past the steps its held notes run through */
+                for (int i = g_seq_cur + 1; i <= end && i < g_seq_len; i++)   /* (the steps it covers: emptied) */
+                    for (int k = 0; k < 4; k++) { g_seq[i][k] = 0; g_seq_nlen[i][k] = 0; }
+                g_seq_cur = (end + 1) % g_seq_len;      /* (taking notes out: it stays) */
+            }
+            g_seq_end = -1;
+            for (int i = 0; i < 128; i++) g_seq_held[i] = 0;
             g_seq_ver++;
         }
     }
@@ -8030,10 +8769,16 @@ static void seq_run(int frames) {
         g_seq_clk -= 60u * (uint32_t)FM1_AUDIO_RATE;
         uint32_t sw = (uint32_t)(g_seq_swing * 8.0f + 0.5f);
         uint32_t len = (g_seq_step & 1) ? 24u - sw : 24u + sw;
-        if (g_seq_gate_left && !--g_seq_gate_left) seq_release();
+        g_seq_abs++;
+        for (int k = 0; k < SEQ_SND; k++)
+            if (g_seq_sounding[k] && g_seq_snd_left[k] && !--g_seq_snd_left[k]) seq_off_k(k);
         if (++g_seq_tick >= len) {
             g_seq_tick = 0u;
             g_seq_step = (g_seq_step + 1) % g_seq_len;
+            if (g_seq_step == 0 && g_seq_next >= 0) {   /* a pattern queued: it comes in at the top */
+                seq_pat_switch(g_seq_next);
+                g_seq_next = -1;
+            }
             seq_trigger();
         }
     }
@@ -8059,6 +8804,7 @@ static void handle_midi_packet(uint32_t pkt) {
                 if (k == g_bank) seq_rec_note(note);   /* the bank you are on records into the sequencer */
             } else {
                 note_off_ch(note, 1, ch);
+                if (k == g_bank) seq_rec_off(note);
             }
         }
         return;
@@ -8071,9 +8817,11 @@ static void handle_midi_packet(uint32_t pkt) {
             seq_rec_note((int)(d1 & 0x7Fu));
         } else {
             note_off((int)(d1 & 0x7Fu), 1);
+            seq_rec_off((int)(d1 & 0x7Fu));
         }
     } else if (msg_type == 0x80u) {
         note_off((int)(d1 & 0x7Fu), 1);
+        seq_rec_off((int)(d1 & 0x7Fu));
     }
 }
 
@@ -8239,7 +8987,7 @@ static void process_controls(void) {
     if ((pressed & (1u << FM1_BTN_FX)) != 0u) { fx_down = 1; fx_long = 0; fx_t0 = g_tick_ms; }
     if (fx_down && !fx_long && (g_tick_ms - fx_t0) >= 600u) {
         fx_long = 1;
-        tape_toggle();
+        if (g_view == VIEW_FX_WARM) warm_toggle(); else tape_toggle();   /* (on WARMTH's page: WARMTH) */
     }
     if ((released & (1u << FM1_BTN_FX)) != 0u) {
         if (fx_down && !fx_long) {
@@ -8248,6 +8996,8 @@ static void process_controls(void) {
             } else if (g_view == VIEW_FX_DELAY) {
                 g_view = VIEW_FX_TAPE;
             } else if (g_view == VIEW_FX_TAPE) {
+                g_view = VIEW_FX_WARM;
+            } else if (g_view == VIEW_FX_WARM) {
                 g_view = VIEW_HOME;
             } else {
                 g_view = VIEW_FX_REVERB;
@@ -8342,6 +9092,39 @@ static void process_controls(void) {
         rec_down = 0;
     }
 
+    /* EDIT on the sequencer screen: a tap ties (the last step's notes go on through the next);
+     * held 0.6 s it clears - the step under the cursor, or (playing) each step it reaches */
+    {
+        static int ed_down = 0, ed_long = 0;
+        static uint32_t ed_t0 = 0u;
+        if (in_seq && (pressed & (1u << FM1_BTN_EDIT)) != 0u) { ed_down = 1; ed_long = 0; ed_t0 = g_tick_ms; g_seq_edit_used = 0; }
+        g_seq_edit_down = ed_down;
+        if (ed_down && !ed_long && !g_seq_edit_used && (g_tick_ms - ed_t0) >= 600u) {
+            ed_long = 1;
+            if (g_seq_play) g_seq_erase = 1;
+            else seq_clear_step(g_seq_cur);
+        }
+        if ((released & (1u << FM1_BTN_EDIT)) != 0u) {
+            if (ed_down && !ed_long && !g_seq_edit_used && in_seq) seq_tie();
+            ed_down = 0;
+            g_seq_edit_down = 0;
+            g_seq_erase = 0;
+            for (int i = 0; i < 128; i++) g_seq_wipe[i] = 0;
+        }
+        if (!in_seq) { g_seq_erase = 0; g_seq_edit_down = 0; }
+    }
+    /* EDIT on the drum sequencer screen: held with drum keys, those drums go (from every step, or as it
+     * plays from each step reached); held alone while it plays, each step reached is cleared */
+    {
+        static int de_down = 0;
+        static uint32_t de_t0 = 0u;
+        if (in_dseq && (pressed & (1u << FM1_BTN_EDIT)) != 0u) { de_down = 1; de_t0 = g_tick_ms; g_dseq_edit_used = 0; }
+        g_dseq_edit_down = de_down && in_dseq;
+        if (de_down && !g_dseq_edit_used && g_dseq_play && (g_tick_ms - de_t0) >= 600u) g_dseq_erase = 1;
+        if ((released & (1u << FM1_BTN_EDIT)) != 0u || !in_dseq) {
+            de_down = 0; g_dseq_edit_down = 0; g_dseq_erase = 0; g_dseq_wipe = 0u;
+        }
+    }
     /* PLAY (off the sequencer screen): a tap toggles its voice (on release);
      * holding it 0.6 s goes to the RHYTHM bank, and holding it again back to
      * the bank it came from */
@@ -8369,6 +9152,7 @@ static void process_controls(void) {
         if (btn == FM1_BTN_PLAY) { if (play_tap) voice_tap(v); continue; }
         if (btn == FM1_BTN_GLO) { if (glo_tap) voice_tap(v); continue; }
         if ((in_seq || in_dseq) && btn == FM1_BTN_REC) continue;
+        if ((in_seq || in_dseq) && btn == FM1_BTN_EDIT) continue;   /* (the sequencer screens: EDIT edits the pattern) */
         if ((pressed & (1u << btn)) != 0u) {
             voice_tap(v);
         }
@@ -8385,13 +9169,20 @@ static void process_controls(void) {
      * WAVES; on the sequencer screen it moves the step cursor */
     if (d_sel != 0 && g_view == VIEW_GLOBAL) {        /* GLOBAL: pick a line */
         int r = g_glob_row + ((d_sel > 0) ? 1 : -1);
-        int rows = (g_midi_multi ? 6 : 1) + 4 + 1;
+        int rows = (g_midi_multi ? 6 : 1) + 4 + 2 + 1;
         g_glob_row = r < 0 ? rows - 1 : (r >= rows ? 0 : r);
     } else if (d_sel != 0 && g_view == VIEW_DSEQ) {          /* the drum sequencer's step cursor */
         int c = g_dseq_cur + ((d_sel > 0) ? 1 : -1);    /* (now: which drum the white keys edit) */
         if (c < 0) c = NUM_DRUMS - 1;
         if (c >= NUM_DRUMS) c = 0;
         g_dseq_cur = c;
+    } else if (d_sel != 0 && g_view == VIEW_SEQ && g_seq_chord_open == 1 && !g_seq_play) {
+        /* keys down while step recording: SELECT stretches those notes to the step it's turned to */
+        int e = (g_seq_end < g_seq_cur ? g_seq_cur : g_seq_end) + ((d_sel > 0) ? 1 : -1);
+        if (e < g_seq_cur) e = g_seq_cur;
+        if (e > g_seq_len - 1) e = g_seq_len - 1;
+        g_seq_end = e;
+        seq_stretch_held();
     } else if (d_sel != 0 && g_view == VIEW_SEQ) {
         int c = g_seq_cur + ((d_sel > 0) ? 1 : -1);
         if (c < 0) c = g_seq_len - 1;
@@ -8413,11 +9204,29 @@ static void process_controls(void) {
         }
     }
 
-    /* PRESET: button colors, ALGORITHM: main screen colors */
+    /* PRESETS: the Mellotron flute's level (in and out, as SAVE's hold does) */
+    if (d_pre != 0 && (g_view == VIEW_SEQ || g_view == VIEW_DSEQ)) {   /* the sequencer screens: the pattern */
+        if (g_view == VIEW_SEQ) {
+            int base = g_seq_next >= 0 ? g_seq_next : g_seq_pat;
+            int p = base + (int)d_pre;
+            p = ((p % SEQ_PATS) + SEQ_PATS) % SEQ_PATS;
+            if (g_seq_play) g_seq_next = (p == g_seq_pat) ? -1 : p;   /* playing: at the top of the pattern */
+            else { seq_pat_switch(p); g_seq_next = -1; }
+        } else {
+            int base = g_dseq_next >= 0 ? g_dseq_next : g_dseq_pat;
+            int p = base + (int)d_pre;
+            p = ((p % DSEQ_PATS) + DSEQ_PATS) % DSEQ_PATS;
+            if (g_dseq_play) g_dseq_next = (p == g_dseq_pat) ? -1 : p;
+            else { dseq_pat_switch(p); g_dseq_next = -1; }
+        }
+        d_pre = 0;
+    }
     if (d_pre != 0) {
-        g_btn_theme = (g_btn_theme + ((d_pre > 0) ? 1u : (uint32_t)NUM_THEMES - 1u)) % (uint32_t)NUM_THEMES;
-        apply_themes();
-        g_need_full_clear = 1;
+        float m = g_mel_level + (float)d_pre * 0.05f;
+        g_mel_level = clamp01(m);
+        if (g_mel_level < 0.025f) g_mel_level = 0.0f;   /* (all the way down: off) */
+        if (g_mel_level > 0.005f) g_mel_last = g_mel_level;
+        g_mel_knob_ms = g_tick_ms;                 /* (the strip shows the level for a moment) */
     }
     if (d_alg != 0 && g_bank == BANK_RHYTHM && (g_view == VIEW_HOME || g_view == VIEW_DSEQ)) {
         /* on the RHYTHM bank's screens ALGORITHM is the tempo (shared with the sequencers) */
@@ -8427,6 +9236,10 @@ static void process_controls(void) {
         g_om_bsel = d_alg > 0 ? OM_BSEL_NEXT[g_om_bsel % OM_BSEL_N] : OM_BSEL_PREV[g_om_bsel % OM_BSEL_N];
         g_om_vsel_ms = g_tick_ms;
         g_prev_voice_on[0] = -1;                   /* (its card shows the new name) */
+    } else if (d_alg != 0 && is_home_page(g_view)) {   /* the other banks' home screens: the tempo (shared) */
+        int b = g_seq_bpm + (int)d_alg;
+        g_seq_bpm = b < 40 ? 40 : (b > 240 ? 240 : b);
+        g_bpm_knob_ms = g_tick_ms;                 /* (shown for a moment, between MELLO and TAPE) */
     } else if (d_alg != 0) {
         g_main_theme = (g_main_theme + ((d_alg > 0) ? 1u : (uint32_t)NUM_THEMES - 1u)) % (uint32_t)NUM_THEMES;
         apply_themes();
@@ -8436,15 +9249,25 @@ static void process_controls(void) {
     /* GLOBAL: K1 changes the line picked */
     if (g_view == VIEW_GLOBAL) {
         static const int ROW_BANK[5] = { 0, 1, 2, 4, BANK_RHYTHM };   /* A, B, C, WAVES, RHYTHM */
+        int nin = g_midi_multi ? 6 : 1;                   /* the MIDI IN lines */
+        if (g_glob_row == nin + 5) {                      /* OMNI CH: K1 the chord's, K2 the strings', K3 the bass's */
+            int32_t dk[3] = { d_k1, d_k2, d_k3 };
+            for (int k = 0; k < 3; k++) if (dk[k]) {
+                int c = g_mo_om_ch[k] - 1 + (int)dk[k];
+                g_mo_om_ch[k] = ((c % 16) + 16) % 16 + 1;
+            }
+            return;
+        }
         if (d_k1 != 0) {
-            int nin = g_midi_multi ? 6 : 1;               /* the MIDI IN lines */
             if (g_glob_row == 0) {
                 g_midi_multi = !g_midi_multi;
             } else if (g_glob_row < nin) {
                 int k = ROW_BANK[g_glob_row - 1];
                 int c = g_bank_ch[k] + ((d_k1 > 0) ? 1 : -1);
                 g_bank_ch[k] = (int8_t)(c < 0 ? 16 : (c > 16 ? 0 : c));   /* OFF, 1 .. 16 */
-            } else if (g_glob_row == nin + 4) {          /* USB AUDIO: SPLIT */
+            } else if (g_glob_row == nin + 4) {          /* OMNI OUT: NOTES or KEYS */
+                g_mo_om_keys = !g_mo_om_keys;
+            } else if (g_glob_row == nin + 6) {          /* USB SPLIT */
                 g_usb_split = !g_usb_split;
             } else {                                      /* the MIDI OUT switches */
                 int *sw[4] = { &g_mo_keys, &g_mo_seq, &g_mo_drums, &g_mo_clock };
@@ -8493,6 +9316,11 @@ static void process_controls(void) {
         return;
     }
     /* the FX pages (FMEL-1's), each its four knobs, left to right as on the screen */
+    if (g_view == VIEW_FX_WARM) {                 /* WARMTH: K1 AMOUNT (the others: nothing) */
+        g_warm = clamp01(g_warm + (float)d_k1 * 0.02f);
+        if (g_warm > 0.004f) g_warm_last = g_warm;
+        return;
+    }
     if (g_view == VIEW_FX_REVERB || g_view == VIEW_FX_DELAY || g_view == VIEW_FX_TAPE) {
         float a1 = (float)d_k1 * 0.04f, a2 = (float)d_k2 * 0.02f, a3 = (float)d_k3 * 0.02f, a4 = (float)d_k4 * 0.02f;
         if (g_view == VIEW_FX_REVERB) {           /* MIX, SIZE, TONE, TYPE */
@@ -8548,6 +9376,7 @@ static void process_controls(void) {
 
 static void sync_keyboard_notes(void) {
     static int key_sent[FM1_NOTE_KEYS];         /* MIDI OUT: channel * 256 + note sent for each key (0: none) */
+    static int key_rec[FM1_NOTE_KEYS];          /* the note each key went into the sequencer as */
     uint32_t cur = fm1_in.notes;
     for (int n = 0; n < (int)FM1_NOTE_KEYS; n++) {
         uint32_t bit = (1u << (uint32_t)n);
@@ -8555,17 +9384,23 @@ static void sync_keyboard_notes(void) {
         int is_down = (cur & bit) != 0u;
         if (is_down && !was_down) {
             note_on(n, 0);
-            seq_rec_note(53 + n + 12 * g_octave_shift);
+            /* (OMNI: as a MIDI keyboard plays it - its chord keys an octave down, F2..E3, the strum
+             * plate and the type keys where they are - so a step plays back as it was played) */
+            key_rec[n] = g_bank == BANK_OMNI ? (n < 12 ? 41 + n : 53 + n) : 53 + n + 12 * g_octave_shift;
+            seq_rec_note(key_rec[n]);
             if (g_mo_keys) {
                 if (g_rhythm_ui) mo_drum(n % 12, 1.0f);           /* the RHYTHM bank: drums */
-                else {
-                    int ch = mo_ch(), nt = 53 + n + 12 * g_octave_shift;
+                else if (g_bank == BANK_OMNI && !g_mo_om_keys) {
+                    /* (OMNI, NOTES: what sounds goes out from OMNI itself) */
+                } else {
+                    int ch = mo_ch(), nt = g_bank == BANK_OMNI ? key_rec[n] : 53 + n + 12 * g_octave_shift;   /* (OMNI, KEYS: its MIDI layout) */
                     mo_on(ch, nt, 100);
                     key_sent[n] = ch * 256 + nt;
                 }
             }
         } else if (!is_down && was_down) {
             note_off(n, 0);
+            seq_rec_off(key_rec[n]);
             if (key_sent[n]) { mo_off(key_sent[n] >> 8, key_sent[n] & 0xFF); key_sent[n] = 0; }
         }
     }
@@ -8590,6 +9425,7 @@ static inline __attribute__((always_inline)) float poly_blep(float t, float dt) 
                        LAYER_BIT(VOICE_REED) | LAYER_BIT(VOICE_STRINGS))
 #define LAYERS_VIB    (LAYER_BIT(VOICE_VOX) | LAYER_BIT(VOICE_VIBES))
 static float g_mel_gain = 0.0f;     /* per block, from g_mel_level */
+static int g_om_rendering;                 /* (OMNI's notes being rendered) */
 
 /* Renders one note for every enabled layer at once and adds it (panned) into
  * acc_l / acc_r. Sine lookups are shared: at most 3 for the main oscillator,
@@ -8628,6 +9464,8 @@ static void aol_glide(RotOsc *o, float *cur, float target, int n) {
     *cur = g1;
 }
 
+/* a note's own level as it's added in (OMNI's notes: their level; everywhere else 1, exactly the same) */
+static float g_note_out = 1.0f;
 /* Shared by both banks: the Mellotron layer, the envelope, and the mix-in */
 static inline __attribute__((always_inline)) void note_mel_env(NoteVoice *nv, uint32_t layers,
                                                                 float atk_step, float dec_coeff,
@@ -8650,17 +9488,23 @@ static inline __attribute__((always_inline)) void note_mel_env(NoteVoice *nv, ui
         float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
         float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
         float tt = nv->mf_frac;
-        x = (((c3 * tt + c2) * tt + c1) * tt + y1) * g_mel_gain * 0.7071f;
+        x = (((c3 * tt + c2) * tt + c1) * tt + y1) * g_mel_gain * (g_om_rendering ? OM_MEL_LIFT : 0.7071f);
         l += x;
         r += x;
     }
 
     /* Envelope (once per note, shared by all layers) */
     if (nv->stage == 0) {
+        if (nv->om_soft) {                     /* OMNI's chord: in over 4 ms, to the level it holds at (no hit
+                                                  of the full level first, decaying under the held chord) */
+            nv->env += 0.68f / (0.004f * (float)FM1_AUDIO_RATE);
+            if (nv->env >= 0.68f) { nv->env = 0.68f; nv->stage = 1; }
+        } else {
         nv->env += atk_step;
         if (nv->env >= 1.0f) {
             nv->env = 1.0f;
             nv->stage = 1;
+        }
         }
     } else if (nv->stage == 1) {
         if (!nv->active && !nv->sustained) {
@@ -8673,8 +9517,8 @@ static inline __attribute__((always_inline)) void note_mel_env(NoteVoice *nv, ui
         if (nv->env < 0.03f) nv->env = 0.0f;
     }
 
-    *acc_l += l * nv->env;
-    *acc_r += r * nv->env;
+    *acc_l += (l * nv->env) * g_note_out;
+    *acc_r += (r * nv->env) * g_note_out;
 }
 
 /* Pitches of the notes being held right now (AOL only uses these) */
@@ -9685,6 +10529,7 @@ typedef struct {
     int mask[NUM_VOICES];                                /* samples in this level - 1 */
     float sz[NUM_VOICES];
     float k[NUM_VOICES], dk[NUM_VOICES];                 /* PWM's width, BELL's FM depth, PLUCK's brightness */
+    uint8_t vl[NUM_VOICES]; int nvl;                     /* the voices on, in order (each sample only those) */
 } BankEBlock;
 static inline int ve_built(uint32_t v) { return v == VE_PWM || v == VE_RING || v == VE_BELL || v == VE_PLUCK || v >= VE_FIRST_ADD; }
 
@@ -9710,6 +10555,8 @@ static float bank_e_pos(uint32_t v, NoteVoice *nv, float age, float blk_s, float
 
 static void bank_e_prepare(NoteVoice *nv, uint32_t layers, float inc, int n, BankEBlock *be) {
     float blk_s = (float)n / (float)FM1_AUDIO_RATE;
+    be->nvl = 0;
+    for (uint32_t v = 0u; v < NUM_VOICES; v++) if (layers & LAYER_BIT(v)) be->vl[be->nvl++] = (uint8_t)v;
     float age = nv->age;
     if (age < 0.0001f) {                                       /* a fresh note: different start for each voice */
         for (uint32_t v = 0u; v < NUM_VOICES; v++) nv->cf[CE_LFO + v] = (float)((nv->lfsr >> (v * 3u)) & 7u) * 0.125f;
@@ -9772,13 +10619,13 @@ static void bank_e_prepare(NoteVoice *nv, uint32_t layers, float inc, int n, Ban
     nv->age += blk_s;
 }
 
-static int g_om_rendering;                 /* (OMNI's notes being rendered) */
 static inline __attribute__((always_inline)) void render_bank_e(NoteVoice *nv, uint32_t layers, BankEBlock *be,
                                                                 float *pl, float *pr) {
     float *cf = nv->cf;
     float l = 0.0f, r = 0.0f;
-    for (uint32_t v = 0u; v < NUM_VOICES; v++) {
-        if (!(layers & LAYER_BIT(v))) continue;
+    (void)layers;
+    for (int q = 0; q < be->nvl; q++) {                       /* (the voices on, as set up for the block: the same order) */
+        const uint32_t v = be->vl[q];
         float p = cf[CE_PH + v] + be->inc[v]; if (p >= 1.0f) p -= 1.0f; cf[CE_PH + v] = p;
         be->w[v] += be->dw[v]; be->amp[v] += be->damp[v];
         if (v == VE_PWM) {                                     /* two saws, the second a width behind: a pulse */
@@ -9906,6 +10753,12 @@ static void render_note_block(NoteVoice *nv, uint32_t layers, const float *lfo, 
     if (g_bank) {
         static BankBBlock bb;
         bank_b_prepare(nv, layers, inc, lfo[n / 2], n, &bb);
+        if (layers == LAYER_BIT(VB_POCKET)) {      /* (OMNI's PIANO - the same code, with the one layer it
+                                                      plays known here: no checks for the others each sample) */
+            for (int i = 0; i < n; i++)
+                render_note_b(nv, LAYER_BIT(VB_POCKET), lfo[i], &bb, atk_step, dec_coeff, &bl[i], &br[i]);
+            return;
+        }
         for (int i = 0; i < n; i++) {
             render_note_b(nv, layers, lfo[i], &bb, atk_step, dec_coeff, &bl[i], &br[i]);
         }
@@ -9981,8 +10834,17 @@ typedef struct {
     uint8_t pp_mode, pp_vol, pp_wave[7], pp_p1[7], pp_p2[7], pad6[3];
     /* and again: OMNI (its four buttons, the bank slot's bank, the chord type, K2 to K4) */
     uint8_t om_on[4], om_bsel, om_type, om_sus, om_chord, om_flt, pad7[3];
+    /* and again: each sequencer note's length (ticks, 0: the gate) */
+    uint16_t seq_nlen[SEQ_STEPS][4];
+    /* and again: which patterns are on (the others: in slots 1 to 3) */
+    uint8_t seq_pat, dseq_pat, pad8[2];
+    /* and again: OMNI's MIDI OUT (NOTES or KEYS; its parts' channels) */
+    uint8_t mo_om_keys, mo_om_ch[3];
 } SavedState;
 #define STORE_PP_SIZE ((int)__builtin_offsetof(SavedState, om_on))
+#define STORE_OM_SIZE ((int)__builtin_offsetof(SavedState, seq_nlen))
+#define STORE_LEN_SIZE ((int)__builtin_offsetof(SavedState, seq_pat))
+#define STORE_PAT_SIZE ((int)__builtin_offsetof(SavedState, mo_om_keys))
 #define STORE_SPLIT_SIZE ((int)__builtin_offsetof(SavedState, pp_mode))
 #define STORE_MO_SIZE ((int)__builtin_offsetof(SavedState, usb_split))
 #define STORE_GLOB_SIZE ((int)__builtin_offsetof(SavedState, mo_keys))
@@ -10005,7 +10867,10 @@ static void store_snapshot(SavedState *st) {
     st->mel_level = g_mel_level; st->mel_last = g_mel_last;
     st->main_theme = (uint8_t)g_main_theme; st->btn_theme = (uint8_t)g_btn_theme;
     st->seq_len = (uint8_t)g_seq_len;
-    for (int i = 0; i < SEQ_STEPS; i++) for (int k = 0; k < 4; k++) st->seq[i][k] = g_seq[i][k];
+    for (int i = 0; i < SEQ_STEPS; i++) for (int k = 0; k < 4; k++) { st->seq[i][k] = g_seq[i][k]; st->seq_nlen[i][k] = g_seq_nlen[i][k]; }
+    st->seq_pat = (uint8_t)g_seq_pat; st->dseq_pat = (uint8_t)g_dseq_pat; st->pad8[0] = st->pad8[1] = 0u;
+    st->mo_om_keys = (uint8_t)g_mo_om_keys;
+    for (int k = 0; k < 3; k++) st->mo_om_ch[k] = (uint8_t)g_mo_om_ch[k];
     for (int i = 0; i < DSEQ_STEPS; i++) st->dseq[i] = g_dseq[i];
     st->dseq_len = (uint8_t)g_dseq_len;
     st->midi_multi = (uint8_t)g_midi_multi;
@@ -10056,8 +10921,12 @@ static void store_load(void) {
             st.pp_wave[i] = g_pp_wave[i];
             st.pp_p1[i] = (uint8_t)(g_pp_p1[i] * 255.0f + 0.5f); st.pp_p2[i] = (uint8_t)(g_pp_p2[i] * 255.0f + 0.5f);
         }
-    } else if (got != (int)sizeof st && got != STORE_PP_SIZE) return;
-    if (got != (int)sizeof st) st.pad7[0] = 0u;     /* (from before OMNI was saved: its defaults) */
+    } else if (got != (int)sizeof st && got != STORE_PAT_SIZE && got != STORE_LEN_SIZE && got != STORE_OM_SIZE && got != STORE_PP_SIZE) return;
+    if (got < STORE_PAT_SIZE) { st.seq_pat = 0u; st.dseq_pat = 0u; }   /* (from before the patterns: the first) */
+    if (got < (int)sizeof st) { st.mo_om_keys = 0u; st.mo_om_ch[0] = st.mo_om_ch[1] = st.mo_om_ch[2] = 1u; }   /* (NOTES, channel 1) */
+    if (got < STORE_OM_SIZE) st.pad7[0] = 0u;       /* (from before OMNI was saved: its defaults) */
+    if (got < STORE_LEN_SIZE)                       /* (from before the notes' lengths: the gate) */
+        for (int i = 0; i < SEQ_STEPS; i++) for (int k = 0; k < 4; k++) st.seq_nlen[i][k] = 0u;
     if (st.magic != STORE_MAGIC || st.ver != STORE_VER) return;
     /* it always starts on the Lowrey bank (bank A); every bank keeps the
      * voice buttons you left on */
@@ -10071,7 +10940,10 @@ static void store_load(void) {
     if (st.btn_theme < NUM_THEMES) g_btn_theme = st.btn_theme;
     apply_themes();
     if (st.seq_len >= 1u && st.seq_len <= SEQ_STEPS) g_seq_len = st.seq_len;
-    for (int i = 0; i < SEQ_STEPS; i++) for (int k = 0; k < 4; k++) g_seq[i][k] = st.seq[i][k] <= 127u ? st.seq[i][k] : 0u;
+    for (int i = 0; i < SEQ_STEPS; i++) for (int k = 0; k < 4; k++) {
+        g_seq[i][k] = st.seq[i][k] <= 127u ? st.seq[i][k] : 0u;
+        g_seq_nlen[i][k] = st.seq_nlen[i][k] <= 24u * SEQ_STEPS ? st.seq_nlen[i][k] : 0u;
+    }
     if (st.seq_bpm >= 40 && st.seq_bpm <= 300) g_seq_bpm = st.seq_bpm;
     g_seq_gate = (st.seq_gate >= 0.1f && st.seq_gate <= 1.0f) ? st.seq_gate : g_seq_gate;
     g_seq_swing = store_unit(st.seq_swing, g_seq_swing);
@@ -10100,10 +10972,33 @@ static void store_load(void) {
         if (st.om_type < OM_NTYPES) g_om_type = st.om_type;
         g_om_sus = (float)st.om_sus / 255.0f; g_om_chord = (float)st.om_chord / 255.0f; g_om_flt = (float)st.om_flt / 255.0f;
     }
+    /* the other patterns (slots 1 to 3), then the ones that were on */
+    {
+        /* (straight into the banks: a slot of the wrong size - not ours - leaves them blank) */
+        if (fm1_store_load(STORE_SLOT + 1u, &g_seq_bank[0], 8u * sizeof(SeqPat)) != (int)(8 * sizeof(SeqPat)))
+            for (int p = 0; p < 8; p++) { uint8_t *d = (uint8_t *)&g_seq_bank[p]; for (uint32_t i = 0; i < sizeof(SeqPat); i++) d[i] = 0u; g_seq_bank[p].len = 16u; g_seq_bank[p].gate = 50u; }
+        if (fm1_store_load(STORE_SLOT + 2u, &g_seq_bank[8], 8u * sizeof(SeqPat)) != (int)(8 * sizeof(SeqPat)))
+            for (int p = 8; p < 16; p++) { uint8_t *d = (uint8_t *)&g_seq_bank[p]; for (uint32_t i = 0; i < sizeof(SeqPat); i++) d[i] = 0u; g_seq_bank[p].len = 16u; g_seq_bank[p].gate = 50u; }
+        if (fm1_store_load(STORE_SLOT + 3u, g_dseq_bank, sizeof g_dseq_bank) != (int)sizeof g_dseq_bank)
+            for (int p = 0; p < DSEQ_PATS; p++) { for (int i = 0; i < DSEQ_STEPS; i++) g_dseq_bank[p].s[i] = 0u; g_dseq_bank[p].len = 16u; }
+    }
+    g_mo_om_keys = st.mo_om_keys ? 1 : 0;
+    for (int k = 0; k < 3; k++) g_mo_om_ch[k] = (st.mo_om_ch[k] >= 1u && st.mo_om_ch[k] <= 16u) ? st.mo_om_ch[k] : 1;
+    g_seq_pat = st.seq_pat < SEQ_PATS ? st.seq_pat : 0;
+    g_dseq_pat = st.dseq_pat < DSEQ_PATS ? st.dseq_pat : 0;
     g_dseq_ver++;
     g_saved = st;
     g_saved_ok = 1;
 }
+/* the pattern banks: saved as the settings are, when one has changed (one slot at a time) */
+static uint32_t pat_hash(const void *p, uint32_t n) {
+    const uint8_t *b = (const uint8_t *)p;
+    uint32_t h = 2166136261u;
+    for (uint32_t i = 0u; i < n; i++) { h ^= b[i]; h *= 16777619u; }
+    return h;
+}
+static uint32_t g_pat_saved_h[3];
+static int g_pat_saved_ok = 0;
 
 static void store_autosave(void) {
     static uint32_t last_check = 0u;
@@ -10126,9 +11021,35 @@ static void store_autosave(void) {
         g_store_pending = 0;
     }
 }
+static void pat_autosave(void) {
+    static uint32_t last = 0u, changed_ms = 0u;
+    static int pending = 0;
+    if (g_tick_ms - last < 500u) return;
+    last = g_tick_ms;
+    seq_pat_store(g_seq_pat);                    /* (the ones on, into their banks first) */
+    {
+        DseqPat *o = &g_dseq_bank[g_dseq_pat];
+        for (int i = 0; i < DSEQ_STEPS; i++) o->s[i] = g_dseq[i];
+        o->len = (uint8_t)g_dseq_len;
+    }
+    uint32_t h[3] = { pat_hash(&g_seq_bank[0], 8u * sizeof(SeqPat)), pat_hash(&g_seq_bank[8], 8u * sizeof(SeqPat)),
+                      pat_hash(g_dseq_bank, sizeof g_dseq_bank) };
+    if (!g_pat_saved_ok) { for (int i = 0; i < 3; i++) g_pat_saved_h[i] = h[i]; g_pat_saved_ok = 1; return; }   /* (as loaded) */
+    int which = -1;
+    for (int i = 0; i < 3 && which < 0; i++) if (h[i] != g_pat_saved_h[i]) which = i;
+    if (which < 0) { pending = 0; return; }
+    if (!pending) { pending = 1; changed_ms = g_tick_ms; }
+    if (g_tick_ms - changed_ms < 1500u) return;
+    if (g_tick_ms - g_store_quiet_ms < 1000u) return;   /* only in a quiet moment (a save: a few silent blocks) */
+    if (g_view == VIEW_SPLASH) return;
+    const void *src = which == 0 ? (const void *)&g_seq_bank[0] : which == 1 ? (const void *)&g_seq_bank[8] : (const void *)g_dseq_bank;
+    uint32_t n = which == 2 ? (uint32_t)sizeof g_dseq_bank : 8u * (uint32_t)sizeof(SeqPat);
+    if (fm1_store_save(STORE_SLOT + 1u + (uint32_t)which, src, n) == 0) { g_pat_saved_h[which] = h[which]; pending = 0; }
+}
 #else
 static void store_load(void) {}
 static void store_autosave(void) {}
+static void pat_autosave(void) {}
 #endif
 
 /* ---------------- Public Entry Points ---------------- */
@@ -10170,6 +11091,10 @@ void setup(void) {
     }
 
     for (int i = 0; i < OM_MEL_IDS; i++) g_om_mel_q[i] = -1;
+    for (int i = 0; i < 128; i++) g_seq_rec_st[i] = -1;
+    g_seq_last_st = -1;
+    for (int p = 0; p < SEQ_PATS; p++) { g_seq_bank[p].len = 16u; g_seq_bank[p].gate = 50u; g_seq_bank[p].swing = 0u; }
+    for (int p = 0; p < DSEQ_PATS; p++) g_dseq_bank[p].len = 16u;
     store_load();                                /* what you had set before power-off */
 
     g_octave_shift = 0;
@@ -10183,7 +11108,17 @@ void setup(void) {
     render_screen();
 }
 
+static void audio_render(int32_t *out, int frames);
 void audio(int32_t *out, int frames) {
+#ifdef LOWREY_CPU_CLOCK
+    uint32_t t0 = plat_ticks24();
+    audio_render(out, frames);
+    cpu_govern((plat_ticks24() - t0) / 24u);
+#else
+    audio_render(out, frames);
+#endif
+}
+static void audio_render(int32_t *out, int frames) {
     /* on the RHYTHM bank the bank underneath keeps sounding: the audio works
      * as that bank, and only the keys and MIDI notes go to the drums */
     int ui_bank = g_bank;
@@ -10213,11 +11148,18 @@ void audio(int32_t *out, int frames) {
     }
     g_audio_frames += (uint32_t)frames;
 
-    /* (off OMNI: a note it was fading out just stops) */
-    if (g_bank != BANK_OMNI)
+    /* (a note being faded out where it can't be (or the bank changed under it): it just stops) */
+    {
+        static int kill_bank = -1;
+        int changed = g_bank != kill_bank;
+        kill_bank = g_bank;
         for (uint32_t s = 0u; s < MAX_NOTES; s++)
-            if (g_pool[s].om_kill > 0.0f) { g_pool[s].om_kill = 0.0f; g_pool[s].env = 0.0f; g_pool[s].stage = 2; }
-    /* more voices switched on while notes ring: stop the quietest extras */
+            if (g_pool[s].om_kill > 0.0f && (changed || !note_can_fade(&g_pool[s]))) {
+                g_pool[s].om_kill = 0.0f; g_pool[s].env = 0.0f; g_pool[s].stage = 2;
+            }
+    }
+    /* more voices switched on while notes ring (or the CPU guard stepped down): the quietest extras go,
+     * faded out over a few ms where they can be */
     {
         int busy = 0;
         for (uint32_t s = 0u; s < MAX_NOTES; s++) busy += note_counts(&g_pool[s]);
@@ -10228,13 +11170,30 @@ void audio(int32_t *out, int frames) {
             if (pick >= 0) q = (uint32_t)pick;
             else
             for (uint32_t s = 0u; s < MAX_NOTES; s++) {
-                if (note_busy(&g_pool[s]) && g_pool[s].env < lo) { lo = g_pool[s].env; q = s; }
+                if (note_counts(&g_pool[s]) && g_pool[s].env < lo) { lo = g_pool[s].env; q = s; }
             }
+            int was_held = g_pool[q].active || g_pool[q].sustained;
             g_pool[q].active = 0;
             g_pool[q].sustained = 0;
-            g_pool[q].stage = 2;
-            g_pool[q].env = 0.0f;
+            if (note_can_fade(&g_pool[q]) && g_pool[q].env > 0.01f) om_fade_out(&g_pool[q], was_held ? OM_FADE_SLOW : OM_FADE_FAST);
+            else { g_pool[q].stage = 2; g_pool[q].env = 0.0f; g_pool[q].om_kill = 0.0f; }
             busy--;
+        }
+    }
+    /* the CPU guard: a block took over 90% of its time - the quietest note already let go stops now
+     * (faded), or else in OMNI the quietest string ringing */
+    if (g_cpu_shed) {
+        g_cpu_shed = 0;
+        int q = -1;
+        for (uint32_t s = 0u; s < MAX_NOTES; s++) {
+            const NoteVoice *nv = &g_pool[s];
+            if (note_counts(nv) && !nv->active && !nv->sustained && note_can_fade(nv) && (q < 0 || nv->env < g_pool[q].env)) q = (int)s;
+        }
+        if (q >= 0) om_fade_out(&g_pool[q], 0.99f);   /* (about 10 ms) */
+        else if (g_bank == BANK_OMNI) {
+            int w = -1;
+            for (int i = 0; i < OM_NS; i++) if (g_oms[i].on && (w < 0 || g_oms[i].v < g_oms[w].v)) w = i;
+            if (w >= 0 && g_oms[w].v < 0.5f) g_oms[w].v = 0.0f;   /* (its level glides down in a ms: no click) */
         }
     }
 
@@ -10287,16 +11246,56 @@ void audio(int32_t *out, int frames) {
     float echo_tgt = echo_ms_of(g_dly_time) * sr_f * 0.001f;
     if (echo_tgt > (float)(ECHO_N - 4u)) echo_tgt = (float)(ECHO_N - 4u);
     float echo_fb = g_dly_feedback * 0.977f, echo_k = fx_tone_k(g_dly_tone);
+    /* WARMTH: off at 0. AMOUNT glides (no zipper), and on or off it cross-fades over about
+     * 20 ms (no pop); fading out it runs as it was */
+    static float g_warm_a = 0.0f, g_warm_xf = 0.0f;
+    static float wm_hp[2], wm_bd[2], wm_env[2], wm_dx[2], wm_dy[2], wm_l1[2], wm_l2[2];
+    int warm_on = warm_is_on();
+    int warm_run = warm_on || g_warm_xf > 0.0f;
+    float wm_g = 1.0f, wm_b = 0.0f, wm_sb = 0.0f, wm_mk = 1.0f, wm_khp = 0.0f, wm_kb = 0.0f, wm_klp = 1.0f;
+    float wm_body = 0.0f, wm_sag = 0.0f, wm_side = 1.0f;
+    if (warm_on && g_warm_xf <= 0.0f) {            /* (starting: from rest, at the amount it's at) */
+        for (int c = 0; c < 2; c++) wm_hp[c] = wm_bd[c] = wm_env[c] = wm_dx[c] = wm_dy[c] = wm_l1[c] = wm_l2[c] = 0.0f;
+        g_warm_a = g_warm;
+    }
+    if (warm_run) {
+        for (int c = 0; c < 2; c++) {               /* (no denormals left over in its filters) */
+            wm_hp[c] = flush_denormal(wm_hp[c]); wm_bd[c] = flush_denormal(wm_bd[c]); wm_env[c] = flush_denormal(wm_env[c]);
+            wm_dy[c] = flush_denormal(wm_dy[c]); wm_l1[c] = flush_denormal(wm_l1[c]); wm_l2[c] = flush_denormal(wm_l2[c]);
+        }
+        float tgt = warm_on ? g_warm : g_warm_last;
+        g_warm_a += (tgt - g_warm_a) * 0.25f;
+        float a = g_warm_a;
+        wm_g = 1.0f + 5.0f * a * a;                  /* the preamp's gain: up to x6 */
+        wm_b = 0.12f * a; wm_sb = warm_sat(wm_b);   /* lopsided: even harmonics (its DC taken out after) */
+        wm_mk = 1.0f / (1.0f + 3.05f * powf(a, 1.7f));   /* the level kept (a chord's, about) */
+        wm_khp = 1.0f - expf(-6.2831853f * (30.0f + 90.0f * a) / sr_f);   /* a small box: no deep lows */
+        wm_kb = 1.0f - expf(-6.2831853f * 350.0f / sr_f);                  /* ... more body in the low mids */
+        wm_klp = 1.0f - expf(-6.2831853f * 16000.0f * powf(0.28f, a) / sr_f);   /* a small speaker: 16k .. 4.5k */
+        wm_body = 0.5f * a;
+        wm_sag = 1.5f * a;
+        wm_side = wm_g * wm_mk * (1.0f - 0.5f * a);  /* (the sides: as loud as the amp leaves a quiet note, and narrower) */
+    }
+
     /* TAPE: off unless one of its four is up */
     int tape_on = (g_tape_drive + g_tape_wow + g_tape_flut + g_tape_hiss) > 0.004f;
+    /* switched on or off, it cross-fades in or out over about 20 ms (no pop): while it fades
+     * out it runs as it was (its last settings) */
+    static float g_tape_xf = 0.0f;
+    int tape_run = tape_on || g_tape_xf > 0.0f;
+    float t_drive = tape_on ? g_tape_drive : g_tape_last[0], t_wow = tape_on ? g_tape_wow : g_tape_last[1];
+    float t_flut = tape_on ? g_tape_flut : g_tape_last[2], t_hiss = tape_on ? g_tape_hiss : g_tape_last[3];
+    if (tape_on && g_tape_xf <= 0.0f) {            /* (starting: its filters from rest) */
+        for (int c = 0; c < 2; c++) { g_tape_dc_x[c] = g_tape_dc_y[c] = g_tape_lp1[c] = g_tape_lp2[c] = 0.0f; }
+    }
     float tp_d0 = 0.0f, tp_d1 = 0.0f, tp_fl0 = 0.0f, tp_fl1 = 0.0f, tp_wow_rel = 0.0f;
     float tp_dg = 1.0f, tp_bias = 0.0f, tp_bias_out = 0.0f, tp_mk = 1.0f, tp_lpk = 1.0f, tp_hiss = 0.0f;
-    if (tape_on) {
+    if (tape_run) {
         /* the motor: the pitch's wander as a delay (a sine of A samples at f Hz is
          * A x 2 pi f / sr in pitch), worked out at the block's start and end */
         static const float TF[4] = { 0.6f, 1.13f, 8.2f, 12.9f };
-        float cw = 30.0f * g_tape_wow * g_tape_wow;                    /* cents: gentle low, wild at the top */
-        float cf = 10.0f * g_tape_flut * (g_tape_flut + 0.3f) / 1.3f;
+        float cw = 30.0f * t_wow * t_wow;                    /* cents: gentle low, wild at the top */
+        float cf = 10.0f * t_flut * (t_flut + 0.3f) / 1.3f;
         float camp[4] = { cw, cw * 0.5f, cf, cf * 0.5f };
         float dpos[2] = { 0.0f, 0.0f }, flv[2] = { 0.0f, 0.0f };
         for (int e = 0; e < 2; e++) {
@@ -10316,17 +11315,17 @@ void audio(int32_t *out, int frames) {
             dpos[e] = d; flv[e] = fl;
         }
         tp_d0 = dpos[0]; tp_d1 = dpos[1];
-        tp_fl0 = flv[0] * 0.04f * g_tape_flut; tp_fl1 = flv[1] * 0.04f * g_tape_flut;
+        tp_fl0 = flv[0] * 0.04f * t_flut; tp_fl1 = flv[1] * 0.04f * t_flut;
         tp_wow_rel = (dpos[1] - 900.0f) * 0.0005f;
         /* DRIVE: 0 .. +24 dB into the saturation, a bias for even harmonics, the top closing, the level kept */
-        tp_dg = powf(10.0f, g_tape_drive * 1.2f);
-        tp_bias = g_tape_drive * 0.08f;
+        tp_dg = powf(10.0f, t_drive * 1.2f);
+        tp_bias = t_drive * 0.08f;
         tp_bias_out = tape_sat(tp_bias);
         float ref = (tape_sat(0.3f * tp_dg + tp_bias) - tp_bias_out) / 0.3f;
         tp_mk = ref > 1.0f ? 1.0f / ref : 1.0f;
-        float fc = 15000.0f - g_tape_drive * 8000.0f;
+        float fc = 15000.0f - t_drive * 8000.0f;
         tp_lpk = 1.0f - expf(-6.2831853f * fc / sr_f);
-        tp_hiss = g_tape_hiss * g_tape_hiss * 0.012f;
+        tp_hiss = t_hiss * t_hiss * 0.012f;
     }
     int any_active_in_block = 0;
     int any_held_in_block = 0;
@@ -10348,12 +11347,12 @@ void audio(int32_t *out, int frames) {
     if (g_bank == BANK_OMNI) {                     /* OMNI: its PIANO and VOICE play through the organ's notes, */
         layers = LAYER_BIT(0);                     /* each note its own voice (below) */
         active_layers = 1;
-    } else if (g_bank == BANK_POCKET || g_bank == BANK_OMNI) {   /* POCKET, OMNI: their own engines; the organ's notes let go */
-        layers = 0u;
-        active_layers = 0;
-        for (uint32_t s = 0u; s < MAX_NOTES; s++) {
-            g_pool[s].active = 0; g_pool[s].sustained = 0; g_pool[s].stage = 2;
-        }
+    } else if (g_bank == BANK_POCKET) {            /* POCKET: its own engine; the organ's notes let go, but for the
+                                                      flute's, struck with POCKET's keys (bank A's, held as they are) */
+        layers = g_mel_level > 0.005f ? LAYER_MEL : 0u;
+        active_layers = layers ? 1 : 0;
+        for (uint32_t s = 0u; s < MAX_NOTES; s++)
+            if (g_pool[s].bank != 0 || g_mel_level <= 0.005f) { g_pool[s].active = 0; g_pool[s].sustained = 0; g_pool[s].stage = 2; }
     }
 
     if (frames > FM1_AUDIO_BLOCK) frames = FM1_AUDIO_BLOCK;
@@ -10405,14 +11404,14 @@ void audio(int32_t *out, int frames) {
     /* AUTO BASS, as on a Lowrey: on bank A with BASS on and a beat (or the drum
      * sequencer) going, the lowest octave of keys doesn't hold the bass - it
      * plays a short "bum" on every kick, at the lowest of those keys held;
-     * on those keys only the mellow voices sound with it (no harpsichord or strings). */
+     * on those keys the other voices selected hold with it, at 2/3. */
     int auto_bass = (g_bank == 0 && g_voice_on[VOICE_BASS] &&
                      (g_beat[0] >= 0 || g_beat[1] >= 0 || g_dseq_play));
     static int ab_since = 1 << 30;                  /* samples since the last kick */
     static int ab_kick_pitch = -1;                  /* the bass note that kick played (-1: none) */
     if (auto_bass) {
         /* the lowest held note in the bass zone: the FM-1's lowest 12 keys, or a MIDI
-         * note below C3 (the bottom octave of a 49-key keyboard) */
+         * note up through E3 */
         int low = -1, low_real = 999;
         for (uint32_t s2 = 0u; s2 < MAX_NOTES; s2++) {
             NoteVoice *q = &g_pool[s2];
@@ -10500,32 +11499,60 @@ void audio(int32_t *out, int frames) {
                                   nv->ab_soft ? ab_atk_soft : ab_atk, nv->ab_fade ? ab_fade : dec_coeff, ab_l, ab_r);   /* rings out with the DEC knob */
                 if (nv->stage != 0) nv->ab_soft = 0;
                 for (int i = 0; i < frames - off; i++) { blk_l[off + i] += 1.78f * ab_l[i]; blk_r[off + i] += 1.78f * ab_r[i]; }
-            } else if (auto_bass && AB_ZONE(nv)) {   /* a low key: the bass "bums"; of the rest, only the mellow voices
-                                                         hold (flute, horn, reed, vox, vibes, the Mellotron) - no harpsichord or strings */
-                render_note_block(nv, layers & ~(LAYER_BIT(VOICE_BASS) | LAYER_BIT(VOICE_HARPSI) | LAYER_BIT(VOICE_STRINGS)),
-                                  lfo_buf, frames, atk_step, dec_coeff, blk_l, blk_r);
+            } else if (auto_bass && AB_ZONE(nv)) {   /* a low key: the bass "bums" on the kicks; the other voices
+                                                         selected (and the Mellotron) hold with it, at 2/3 */
+                static float az_l[FM1_AUDIO_BLOCK], az_r[FM1_AUDIO_BLOCK];
+                for (int i = 0; i < frames; i++) { az_l[i] = 0.0f; az_r[i] = 0.0f; }
+                render_note_block(nv, layers & ~LAYER_BIT(VOICE_BASS), lfo_buf, frames, atk_step, dec_coeff, az_l, az_r);
+                for (int i = 0; i < frames; i++) { blk_l[i] += 0.667f * az_l[i]; blk_r[i] += 0.667f * az_r[i]; }
+            } else if (snd_bank == BANK_POCKET) {   /* POCKET: its notes are its own engine's; the pool's, the flute */
+                if (g_mel_level > 0.005f) {
+                    g_bank = 0;
+                    render_note_block(nv, LAYER_MEL, lfo_buf, frames, atk_step, dec_coeff, blk_l, blk_r);
+                    g_bank = snd_bank;
+                } else nv->env = 0.0f, nv->active = 0, nv->sustained = 0;
+            } else if (om_pool && nv->om_wait) {   /* OMNI: a note waiting a block for those it replaced */
+                nv->om_wait = 0;
             } else if (om_pool) {                  /* OMNI: each note the one voice it was struck with */
                 g_bank = (nv->bank >= 0 && nv->bank < 5 && nv->bank != BANK_RHYTHM) ? nv->bank : 1;
+                float og = nv->om_gain > 0.0f ? nv->om_gain : 1.0f;   /* (piano 1; the bank slot's: matched) */
+                if (nv->om_ch) og *= g_om_chord * (1.0f / 0.6f);      /* a chord note: at CHD's level */
+                uint32_t oly = nv->om_layers ? nv->om_layers : LAYER_BIT(VB_POCKET);
+                if (nv->om_kill <= 0.0f) {         /* (straight in, at its level: the same sums as below) */
+                    g_om_rendering = 1;
+                    g_note_out = og;
+                    render_note_block(nv, oly, lfo_buf, frames, atk_step, dec_coeff, blk_l, blk_r);
+                    g_note_out = 1.0f;
+                    g_om_rendering = 0;
+                } else {
                 static float om_l[FM1_AUDIO_BLOCK], om_r[FM1_AUDIO_BLOCK];
                 for (int i = 0; i < frames; i++) { om_l[i] = 0.0f; om_r[i] = 0.0f; }
                 g_om_rendering = 1;
-                render_note_block(nv, nv->om_layers ? nv->om_layers : LAYER_BIT(VB_POCKET), lfo_buf, frames, atk_step, dec_coeff, om_l, om_r);
+                render_note_block(nv, oly, lfo_buf, frames, atk_step, dec_coeff, om_l, om_r);
                 g_om_rendering = 0;
-                float og = nv->om_gain > 0.0f ? nv->om_gain : 1.0f;   /* (piano 1; the bank slot's: matched) */
-                if (nv->om_ch) og *= g_om_chord * (1.0f / 0.6f);      /* a chord note: at CHD's level */
                 if (nv->om_kill > 0.0f) {          /* given up for a new note: out in about 4 ms, not cut */
                     float kg = nv->om_kill;
-                    for (int i = 0; i < frames; i++) { blk_l[i] += og * kg * om_l[i]; blk_r[i] += og * kg * om_r[i]; kg *= 0.975f; }
+                    const float kf = nv->om_kfade > 0.9f && nv->om_kfade < 1.0f ? nv->om_kfade : OM_FADE_FAST;
+                    for (int i = 0; i < frames; i++) { blk_l[i] += og * kg * om_l[i]; blk_r[i] += og * kg * om_r[i]; kg *= kf; }
                     nv->om_kill = kg;
                     if (kg < 0.002f) { nv->om_kill = 0.0f; nv->env = 0.0f; nv->stage = 2; }
-                } else
-                for (int i = 0; i < frames; i++) { blk_l[i] += og * om_l[i]; blk_r[i] += og * om_r[i]; }
+                }
+                }
                 g_bank = snd_bank;
             } else
             if (g_midi_multi && nv->bank != snd_bank && nv->bank >= 0 && nv->bank < 5 && nv->bank != BANK_RHYTHM) {
                 g_bank = nv->bank;                 /* (the bank's own sound code reads g_bank) */
                 render_note_block(nv, bank_layers[nv->bank], lfo_buf, frames, atk_step, dec_coeff, blk_l, blk_r);
                 g_bank = snd_bank;
+            } else if (nv->om_kill > 0.0f) {       /* given up for a new note (bank B, WARM): out in a few ms */
+                static float kl[FM1_AUDIO_BLOCK], kr[FM1_AUDIO_BLOCK];
+                for (int i = 0; i < frames; i++) { kl[i] = 0.0f; kr[i] = 0.0f; }
+                render_note_block(nv, layers, lfo_buf, frames, atk_step, dec_coeff, kl, kr);
+                float kg = nv->om_kill;
+                const float kf = nv->om_kfade > 0.9f && nv->om_kfade < 1.0f ? nv->om_kfade : OM_FADE_FAST;
+                for (int i = 0; i < frames; i++) { blk_l[i] += kg * kl[i]; blk_r[i] += kg * kr[i]; kg *= kf; }
+                nv->om_kill = kg;
+                if (kg < 0.002f) { nv->om_kill = 0.0f; nv->env = 0.0f; nv->stage = 2; }
             } else
             render_note_block(nv, layers, lfo_buf, frames, atk_step, dec_coeff, blk_l, blk_r);
             weight1 += nv->env;
@@ -10555,6 +11582,16 @@ void audio(int32_t *out, int frames) {
     /* Half-rate reverb state */
     static float rv_in = 0.0f, rv_prev_l = 0.0f, rv_prev_r = 0.0f, rv_cur_l = 0.0f, rv_cur_r = 0.0f, rv_hp = 0.0f;
     static int rv_odd = 0;
+    /* REVERB at MIX 0: not worked out at all (it can't be heard). Turned up again: from an empty room
+     * (not the tail of what played before it was off) */
+    static int rv_was = 1;
+    int rv_run = g_rev_mix > 0.0005f;
+    if (rv_run && !rv_was) {
+        reverb_setup(g_rv_type_now);
+        rv_in = rv_prev_l = rv_prev_r = rv_cur_l = rv_cur_r = rv_hp = 0.0f;
+        rv_odd = 0;
+    }
+    rv_was = rv_run;
     const float inv_frames = 1.0f / (float)(frames > 0 ? frames : 1);
 
     for (int i = 0; i < frames; i++) {
@@ -10575,14 +11612,40 @@ void audio(int32_t *out, int frames) {
         }
         if (pp_on) { mix_l += pp_l[i]; mix_r += pp_r[i]; }   /* POCKET, on the organ's side */
 
+        /* WARMTH: the little amp (one speaker: the middle goes through it, the sides only
+         * dulled and a little narrower) */
+        if (warm_run) {
+            float x = 0.5f * (mix_l + mix_r), sd = 0.5f * (mix_l - mix_r);
+            wm_hp[0] += (x - wm_hp[0]) * wm_khp; x -= wm_hp[0];
+            wm_bd[0] += (x - wm_bd[0]) * wm_kb; x += wm_body * wm_bd[0];
+            float e = x < 0.0f ? -x : x;              /* sag: 5 ms down, 120 ms back */
+            wm_env[0] += (e - wm_env[0]) * (e > wm_env[0] ? 0.0045f : 0.00019f);
+            float sg = 1.0f - 0.7f * wm_sag * wm_env[0];   /* (as 1 / (1 + sag x level), near enough) */
+            if (sg < 0.4f) sg = 0.4f;
+            float y = warm_sat(x * wm_g * sg + wm_b) - wm_sb;
+            float dc = y - wm_dx[0] + wm_dy[0] * 0.999f;   /* the lopsidedness's DC out */
+            wm_dx[0] = y; wm_dy[0] = dc;
+            wm_l1[0] += (dc - wm_l1[0]) * wm_klp;
+            wm_l2[0] += (wm_l1[0] - wm_l2[0]) * wm_klp;
+            wm_l1[1] += (sd - wm_l1[1]) * wm_klp;
+            float mo = wm_l2[0] * wm_mk, so = wm_l1[1] * wm_side;
+            if (warm_on) { if (g_warm_xf < 1.0f) g_warm_xf += 1.0f / 900.0f; }
+            else g_warm_xf -= 1.0f / 900.0f;
+            if (g_warm_xf > 1.0f) g_warm_xf = 1.0f;
+            if (g_warm_xf < 0.0f) g_warm_xf = 0.0f;
+            mix_l += (mo + so - mix_l) * g_warm_xf; mix_r += (mo - so - mix_r) * g_warm_xf;
+        }
+
         g_scope_buf[g_scope_w & (SCOPE_BUF_LEN - 1u)] = 0.5f * (mix_l + mix_r);
         g_scope_w++;
 
-        /* TAPE (FMEL-1's): the motor, the preamp, the hiss */
-        if (tape_on) {
+        /* TAPE (FMEL-1's): the motor, the preamp, the hiss (its tape always running, so it
+         * comes in with the sound as it is now) */
+        g_tape_buf_l[g_tape_w] = mix_l;
+        g_tape_buf_r[g_tape_w] = mix_r;
+        if (!tape_run) g_tape_w = (g_tape_w + 1u) & (TAPE_N - 1u);
+        else {
             float fr = (float)i * inv_frames;
-            g_tape_buf_l[g_tape_w] = mix_l;
-            g_tape_buf_r[g_tape_w] = mix_r;
             float d = tp_d0 + (tp_d1 - tp_d0) * fr;
             uint32_t di = (uint32_t)d;
             float df = d - (float)di;
@@ -10592,7 +11655,7 @@ void audio(int32_t *out, int frames) {
             g_tape_w = (g_tape_w + 1u) & (TAPE_N - 1u);
             float shake = 1.0f + tp_fl0 + (tp_fl1 - tp_fl0) * fr;        /* FLUTTER in the level too */
             tl *= shake; tr *= shake;
-            if (g_tape_drive > 0.004f) {
+            if (t_drive > 0.004f) {
                 float io[2] = { tl, tr };
                 for (int c = 0; c < 2; c++) {
                     float y = tape_sat(io[c] * tp_dg + tp_bias) - tp_bias_out;
@@ -10609,7 +11672,11 @@ void audio(int32_t *out, int frames) {
                 g_tape_hs2 += (g_tape_hs1 - g_tape_hs2) * 0.25f;
                 tl += g_tape_hs2 * tp_hiss; tr += g_tape_hs2 * tp_hiss;
             }
-            mix_l = tl; mix_r = tr;
+            if (tape_on) { if (g_tape_xf < 1.0f) g_tape_xf += 1.0f / 900.0f; }
+            else g_tape_xf -= 1.0f / 900.0f;
+            if (g_tape_xf > 1.0f) g_tape_xf = 1.0f;
+            if (g_tape_xf < 0.0f) g_tape_xf = 0.0f;
+            mix_l += (tl - mix_l) * g_tape_xf; mix_r += (tr - mix_r) * g_tape_xf;
         }
 
         /* ECHO (FMEL-1's tape echo): mono in, each repeat darker and through the tape */
@@ -10635,6 +11702,8 @@ void audio(int32_t *out, int frames) {
         /* REVERB at half rate (FMEL-1's HALL or PLATE): one step per two samples, fed
          * with their average, a little less below 450 Hz (no mud); interpolated back */
         float rl, rr;
+        if (!rv_run) { rl = rr = 0.0f; }
+        else {
         rv_in += dry_l + dry_r;
         if (rv_odd) {
             rv_prev_l = rv_cur_l;
@@ -10655,6 +11724,7 @@ void audio(int32_t *out, int frames) {
             rr = rv_cur_r;
         }
         rv_odd ^= 1;
+        }
 
         /* MIX: 0 = dry, 50% = a clear room, 100% = mostly reverb */
         float wet = g_rev_mix * RV_WET_GAIN * (rv_type ? 1.75f : 0.84f);   /* (HALL and PLATE as loud as each other, and as the old room) */
@@ -10692,5 +11762,7 @@ void loop(void) {
     process_controls();
     update_leds();
     render_screen();
+    om_mo_sync();                                /* (OMNI's MIDI OUT: the chord and bass, as they sound) */
     store_autosave();
+    pat_autosave();
 }
