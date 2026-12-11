@@ -40,7 +40,7 @@ Based on the Lowrey Teenie Genie Organ, Omnichord, Yamaha PS-20, and Critter and
   The drums' volume and tone are remembered.
 - **Also:** a note sequencer, MIDI in (single or multi-channel) and MIDI out, and USB audio, with an option to put the organ on the left channel and the drums on the right.
 
-## OMNI
+## OMNICHORD MODE
 
 Get there with SELECT (after POCKET), or hold **OCT- and OCT+ together** (again to go back to bank A).
 
@@ -69,9 +69,9 @@ Hold SEQ on the RHYTHM bank. 16 steps, laid out on the 16 white keys, like a Vol
 - **Live mode (REC on):** the keys play the drums, recorded onto the nearest step while it runs.
 - PLAY starts and stops, hold REC to clear, ALGORITHM sets the tempo, K2 the length.
 
-## Getting around
+## Changing modes and sound banks
 
-SELECT steps through all banks except the drums. Tap the corresponding 8 button on the right side of the FM-1 to turn voices on and off.
+SELECT knob steps through all banks except the drums. Tap the corresponding 8 button on the right side of the FM-1 to turn voices on and off.
 
 | Hold | Goes to |
 |---|---|
