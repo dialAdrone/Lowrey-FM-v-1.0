@@ -8,7 +8,8 @@ TOG organs were an early adventure in additive synthesis, you can layer the diff
 
 The ENV, LFO, EDIT, GlO, ARP, SEQ, PLAY, and REC buttons correlate to the 8 images on the screen. Press them to turn voices on and off.
 
-**Hold SAVE to turn the mellotron on and off**
+**Hold SAVE  or turn the preset Knob to turn the mellotron on and off**
+**Turn SELECT to scroll through the banks/modes
 
 [TRY IT IN YOUR BROWSER!](https://dialadrone.github.io/Lowrey-FM-v-1.0/)
 
@@ -42,9 +43,9 @@ Based on the Lowrey Teenie Genie Organ, Omnichord, Yamaha PS-20, and Critter and
 
 ## OMNICHORD MODE
 
-Get there with SELECT (after POCKET), or hold **OCT- and OCT+ together** (again to go back to bank A).
+Get there by turning SELECT or hold **OCT- and OCT+ together** (again to go back to bank A).
 
-- **F3 to E4 (lower keys):** pick the chord. Chord and bass sound while you hold it (or stay, with HOLD).
+- **F3 to E4 (lower left hand keys):** pick the chord. The left hand note played is the root note of the chord, press SEL to turn on the hold function
 - **higher white keys (F4 to G5):** the strum plate. Run your finger across them.
 - **higher black keys:** F#4 7th, G#4 m7, A#4 sus4, C#5 major, D#5 minor. Hold **F#5** to move the chord up an octave.
 - **Voice buttons:** BANK, HARP, PIANO and CHORD, then MAJ7, DIM, AUG and ADD9.
@@ -73,6 +74,7 @@ Hold SEQ on the RHYTHM bank. 16 steps, laid out on the 16 white keys, like a Vol
 
 SELECT knob steps through all banks except the drums. Tap the corresponding 8 button on the right side of the FM-1 to turn voices on and off.
 
+There are also shortcuts to different banks by holding buttons down:
 | Hold | Goes to |
 |---|---|
 | HOME | Bank A |
@@ -110,6 +112,6 @@ The vibes are strong with this one! Install at your own risk! I have tested this
   commercial software. From his site leisureland.us (via the Wayback Machine) Sourced by AntonioAltea 
 - The tape preparation and playback are from the amazing [FMEL-1](https://github.com/AntonioAltea/fmel-1) by AntonioAltea (GPL-3.0).
 - The effects (reverb, tape echo and tape) are from FMEL-1 too: its hall reverb after Felucca's (Leo Kuroshita, GPL-3.0), its plate after Dattorro.
-- The Pocket bank is based on the open sourece [Pocket Piano](https://github.com/critterandguitari/201-PocketPiano) created by Critter and Guitarri
-- OMNI's harp, chord and bass are based on FoMni by Charles Vestal (GPL-3.0), after Chordian (Jan125's OM-84 emulator, CC0).
-- I ain't no techie. The free claude account for educators did the coding, I brought the organ samples to analyze, the vibes, and the concepts.
+- The Pocket bank is based on the open source [Pocket Piano](https://github.com/critterandguitari/201-PocketPiano) created by Critter and Guitarri
+- OMNI's harp, chord and bass are loosly based on FoMni by Charles Vestal (GPL-3.0), after Chordian (Jan125's OM-84 emulator, CC0). Chord selection is different from other chord firmwares as it is more intuitive to me to play the root notes
+- I ain't no techie. The free claude account for educators did the coding, I brought the organ samples to analyze, the vibes, and the concepts. Take it, modify it, play it.
