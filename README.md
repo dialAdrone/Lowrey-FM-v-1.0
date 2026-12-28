@@ -13,7 +13,8 @@ The ENV, LFO, EDIT, GlO, ARP, SEQ, PLAY, and REC buttons correlate to the 8 imag
 
 [TRY IT IN YOUR BROWSER!](https://dialadrone.github.io/Lowrey-FM-v-1.0/)
 
-<img width="480" height="480" alt="lowrey_fm_v1_2(1)" src="https://github.com/user-attachments/assets/d26d03bd-069b-4aaa-8c4a-73885d0af688" />
+<img width="480" height="480" alt="lowrey_fm" src="https://github.com/user-attachments/assets/bcbd6094-d499-44c1-92a5-ecfe191f6822" />
+
 
 Based on the Lowrey Teenie Genie Organ, Omnichord, Yamaha PS-20, Farfisa Compact, Poly5 firmware, FMEL-1 firmware, and Critter and Guitari Pocket Piano. Built with FM1 Studio (`fm1.h`), flute pulled from the amazing FMEL-1 firmware.
 
