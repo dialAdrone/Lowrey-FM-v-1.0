@@ -1,8 +1,8 @@
-# Lowrey FM v 1.3 Beta
+# Lowrey FM v 1.4
 
-A firmware for the M-VAVE FM-1 that sounds like that f*cked up 70s home organ you found on the curb. 
+A firmware for the M-VAVE FM-1 sesigned for my own musical misadventures with an emphasis on the kind of sounds you might find at a thrift store if you're lucky.
 
-In addition to the voices of a **Lowrey Teenie Genie organ** there is an organ style **drum machine**, a Critter and Guitari **pocket piano inspired synth**, an **omnichord you can play all the voices with**, some **lofi glitches**, **Yamaha PS-20** inspired sounds, and a **mellotron flute** sampled from original tapes. Designed for my own musical misadventures with an emphasis on the kind of sounds you might find at a thrift store if you're lucky.
+In addition to the voices of a **Lowrey Teenie Genie organ** there is **a Farfisa Compact style organ** a Critter and Guitari **pocket piano inspired synth**, a **sampled Xylophone** an **omnichord you can play all the voices with**, some **lofi glitches**, **Yamaha PS-20** inspired sounds, and a **mellotron flute** sampled from original tapes. 
 
 TOG organs were an early adventure in additive synthesis, you can layer the different tones on top of each other to create new sounds. Each image functions the same way the voice tabs do on an organ. 
 
@@ -15,13 +15,15 @@ The ENV, LFO, EDIT, GlO, ARP, SEQ, PLAY, and REC buttons correlate to the 8 imag
 
 <img width="480" height="480" alt="lowrey_fm_v1_2(1)" src="https://github.com/user-attachments/assets/d26d03bd-069b-4aaa-8c4a-73885d0af688" />
 
-Based on the Lowrey Teenie Genie Organ, Omnichord, Yamaha PS-20, and Critter and Guitari Pocket Piano. Built with FM1 Studio (`fm1.h`), flute pulled from the amazing FMEL-1 firmware.
+Based on the Lowrey Teenie Genie Organ, Omnichord, Yamaha PS-20, Farfisa Compact, Poly5 firmware, FMEL-1 firmware, and Critter and Guitari Pocket Piano. Built with FM1 Studio (`fm1.h`), flute pulled from the amazing FMEL-1 firmware.
 
-## New in 1.2
+## New in 1.4
 
-- **OMNI**, a whole new bank that plays like an Omnichord, strum plate and all. In addition to classic omnichord sounds you can play the voices selected in each soundbank including the mellotron flute.
-- New **WAVES** voices: PWM, RING, BELL and PLUCK.
-- better effects borrowed from the amazing FMEL-1: reverb, tape echo and tape warmth.
+- A new **FARFISA** soundbank inspired by the Farfisa Compact Organ and the Combo Model F plugin.
+- A new **SHAPES** bank inspired by the poly 5 firmware: download the real firmware, it rules! I wanted access to similar sounds without having to flash my fm1
+- New **Effects** including Warmth, vibrato, and a sample crusher.
+- a secret wannabee **Hammond Organ** bank you get to by holding edit. This puts you in an organ bank only mode where select switches between Lowrey, Farfisa, and Hammond. Hold home to go back to the general banks.
+- a fun **Polyglide mode and updated ARP settings** Hold ARP to access arps and a poly glide mode where you can hold chords and glide right hand melodies.
 
 ## New in 1.3 Beta 
 
@@ -32,9 +34,11 @@ Based on the Lowrey Teenie Genie Organ, Omnichord, Yamaha PS-20, and Critter and
 
 ## The Sounds
 
-- **Bank A, is based on a Lowrey Teenie Genie top octave generator organ. :** flute, harpsichord, horn, reed, strings, vox, vibraphone and bass, stacked like organ stops, plus a Mellotron flute layer.
-- **Bank B and Bank C:** Some glitchy sounds inspired by the band Broadcast, some softer sounds from the legendary Yamaha PS-20, a dial-up modem, and some other fun stuff..
+- **LOWREY, is based on a Lowrey Teenie Genie top octave generator organ. :** flute, harpsichord, horn, reed, strings, vox, vibraphone and bass, stacked like organ stops, plus a Mellotron flute layer.
+- **THRIT and GLITCH:** Some glitchy sounds inspired by the band Broadcast, some softer sounds from the legendary Yamaha PS-20, a dial-up modem, and some other fun stuff..
 - **WAVES:** a wavetable synth: PWM, LUSH, RING, BELL, GROWL, FOLDS, PLUCK and 5TH+OCT.
+- **SHAPES:** modeled after the amazing poly5 fm1 firmware
+- **XYLO:** a sampled Xylophone
 - **POCKET:** modeled after the early version of Critter & Guitari's Pocket Piano, with seven modes including its two-octave arpeggiator and octave cascade arpeggiator.
 - **OMNI:** an Omnichord emulator.
 - **RHYTHM:** an organ rhythm unit with an automatic bass: on bank A with BASS on and a beat running, the lowest octave of keys plays the bass on every kick.
@@ -58,7 +62,7 @@ Get there by turning SELECT or hold **OCT- and OCT+ together** (again to go back
 
 ## Effects
 
-Press FX for REVERB, again for ECHO, again for TAPE. **Hold FX** to turn TAPE on or off.
+Press FX repeatedly to scroll through effects. **Hold FX** to turn TAPE on or off.
 
 ## Drum sequencer
 
@@ -77,13 +81,14 @@ SELECT knob steps through all banks except the drums. Tap the corresponding 8 bu
 There are also shortcuts to different banks by holding buttons down:
 | Hold | Goes to |
 |---|---|
-| HOME | Bank A |
-| ENV | Bank B |
-| LFO | Bank C |
-| ARP | WAVES |
-| SCL | POCKET |
+| HOME | LOWREY |
+| ENV | THRIFT |
+| LFO | GLITCH |
+| EDIT | HAMMOND |
+| ARP | ARP |
+| SEQ | SEQUENCER |
 | OCT- and OCT+ | OMNI |
-| PLAY | RHYTHM |
+| PLAY | DRUM SEQUENCER |
 | GLO | GLOBAL (MIDI and USB settings) |
 | FX | TAPE on or off |
 
@@ -102,8 +107,8 @@ download the firmware file from the [latest release](https://github.com/dialAdro
 
 The vibes are strong with this one! Install at your own risk! I have tested this on my own FM1 and play it daily.
 
-[AU plugin and standalone version available here](https://github.com/dialAdrone/LOWREY-FM-AU-Plugin)
-
+[AU plugin and standalone version of older version available here](https://github.com/dialAdrone/LOWREY-FM-AU-Plugin)
+ 
 ## Credits and licence
 
 - GPL-3.0 (see `LICENSE`), built with FM1 Studio by Tim Samshuijzen.
