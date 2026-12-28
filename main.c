@@ -1,5 +1,5 @@
 /* ============================================================================
- * Lowrey FM v 1.2 - firmware for the M-VAVE FM-1 (main.c)
+ * Lowrey FM v 1.4 - firmware for the M-VAVE FM-1 (main.c)
  * https://github.com/dialAdrone/Lowrey-FM-v-1.0
  *
  * Copyright (C) 2026 dialAdrone
@@ -82,7 +82,8 @@ static uint16_t g_col_btn_on  = COL_BTN_ON_DEF;
 #define COL_SMOKE        0xD69Au  /* soft slow smoke puff */
 
 
-#define SPLASH_DURATION_MS 6400u  /* long enough for truck to drive all the way across */
+#define SPLASH_DURATION_MS 6400u  /* long enough for truck to drive all the way across (the truck screen's pace) */
+#define SPLASH_INTRO_MS    4400u  /* the start screen: the truck across a little quicker */
 
 /* Output gain at full MASTER. The old 0.155 left the output peaking around
  * -20..-30 dBFS (quiet on the speaker); this brings big chords near full
@@ -146,6 +147,22 @@ static const uint32_t VOICE_BTN_MAP[NUM_VOICES] = {
     FM1_BTN_REC   /* 7: Bass */
 };
 
+static const uint8_t HM_REG[7][9] = {        /* the registrations (16' ... 1') */
+    { 8,8,8,0,0,0,0,0,0 },   /* JAZZ */
+    { 8,8,8,8,0,0,0,0,0 },   /* ROCK */
+    { 8,0,8,0,0,0,0,0,0 },   /* MELLOW */
+    { 0,0,6,6,0,0,0,0,0 },   /* SOFT */
+    { 0,0,8,0,8,0,8,0,0 },   /* REEDY */
+    { 7,0,0,0,0,7,0,0,7 },   /* WHISTLE: 16' 2' 1' - octaves only (no tierce or fifth up top); each a notch in (v355) */
+    { 0,0,8,8,8,8,0,0,0 }    /* COMP: 8' 4' 2 2/3' 2' - bright chords that sit above a bass (no 16') */
+};
+static const char *HM_NAMES[NUM_VOICES] = { "JAZZ", "ROCK", "MELLOW", "SOFT", "REEDY", "WHISTLE", "COMP", "PERC" };
+static const uint16_t HM_COLORS[NUM_VOICES] = { 0xC2A0u, 0xB1E0u, 0xDD8Eu, 0xEF5Bu, 0x9B00u, 0xFFF0u, 0xFD20u, 0xFEA0u };
+/* FARFISA (v372; SELECT in the HAMMOND): top row VIBRATO, 16', 8', 4'; bottom FAST (unlit: SLOW), then the voice tabs
+ * DOLCE, PRINCIPALE, STRINGS - as the Mini Compact's (its footages and voices together: a footage sounds through each
+ * voice lit; none of either, nothing) */
+static const char *FF_NAMES[NUM_VOICES] = { "16'", "8'", "4'", "2 2/3'", "VIBRATO", "DOLCE", "PRINCIP", "STRINGS" };   /* (v382 layout) */
+static const uint16_t FF_COLORS[NUM_VOICES] = { 0xB1A6u, 0xB1A6u, 0xB1A6u, 0xB1A6u, 0x9E9Du, 0xBF18u, 0xF738u, 0xF7BDu };
 static const char *VOICE_NAMES[NUM_VOICES] = {
     "FLUTE", "HARPSI", "HORN", "REED",
     "STRINGS", "VOX", "VIBES", "BASS"
@@ -157,7 +174,7 @@ enum {
     VB_SID,         /* floppy disk: modem noise layer (screech, dropouts, crunch) */
     VB_POCKET,      /* sun that becomes a moon while played: lo-fi square organ */
     VB_PS20,        /* waves: breathy home-keyboard organ with vibrato */
-    VB_MBOX,        /* rose dropping petals: soft music box, an octave up */
+    VB_MBOX,        /* rose dropping petals: a music box - its comb's tine, an octave up, ringing down */
     VB_PHONE,       /* rotary phone, handset lifting: old-school dial-up call (dial tone, touch-tones, bongs) */
     VB_WARM,        /* burning police car: fat, mellow sine */
     VB_HIGH         /* spilling bottle: a clean high tone an octave up (CHIP's old tone) */
@@ -188,25 +205,29 @@ static const char *VOICE_NAMES_C[NUM_VOICES] = {
     "BURST", "CRUSH", "WASH", "STEPS"
 };
 
-/* WAVES voices (HOLD ARP): a wavetable synth, after TastyWaves (marksweiss,
- * GPL-3.0), whose wavetables LUSH, GROWL and FOLDS read; LUSH is three detuned
- * saws; GROWL and FOLDS move through their tables. PWM, RING, BELL, PLUCK and
- * 5TH+OCT are built as they play. (The plain saw, square and sine are POCKET's.) */
-enum {
-    VE_PWM = 0,     /* ENV: a pulse whose width sweeps slowly: the old analog pad */
-    VE_LUSH,        /* LFO: three saws a little out of tune, spread wide: a lush ensemble */
-    VE_RING,        /* EDIT: ring modulation: the note times a sine a golden ratio above - metal, clang */
-    VE_BELL,        /* GLO: two-operator FM: a bright strike that mellows, then a soft bell left ringing */
-    VE_GROWL,       /* ARP: a wavefolder that gets meaner the longer you hold */
-    VE_FOLDS,       /* SEQ: the wavefolder, wobbling quickly */
-    VE_PLUCK,       /* PLAY: a plucked string: a bright snap that darkens and dies away */
-    VE_FIFTH        /* REC: the fifth and the octave above the note (with a little of the note): layer it on */
+static const char *VOICE_NAMES_S[NUM_VOICES] = {
+    "FM KEYS", "NOISE SQ", "HOLLOW", "SOFT TRI",
+    "GLASS FM", "SAW", "AIR", "STATIC"
 };
-#define VE_FIRST_ADD VE_FIFTH
-
-static const char *VOICE_NAMES_E[NUM_VOICES] = {
-    "PWM", "LUSH", "RING", "BELL",
-    "GROWL", "FOLDS", "PLUCK", "5TH+OCT"
+static const uint16_t VOICE_COLORS_S[NUM_VOICES] = {
+    0x7E5Cu, 0xE64Du, 0x6E59u, 0x96F1u, 0xCD5Eu, 0xE4ABu, 0xCE9Eu, 0xF36Bu   /* sky, straw, teal, leaf, lilac, amber, mist, coral */
+};
+/* each voice as POLY5's synths are set (0..100 as there; reso 0..30): the wave, its octave, pink noise, how far
+ * the envelope opens the filter, the cutoff, the resonance, attack, release, FM's ratio (or METAL's interval),
+ * DECAY (0: holds at 70 %), a detuned copy, the level it decays to, volume, a slow wobble on the cutoff; and a trim
+ * (by ear and measured: the eight as loud as each other) */
+enum { SW_SAW, SW_SQUARE, SW_TRI, SW_SINE, SW_FM, SW_METAL };
+typedef struct { uint8_t wave; int8_t oct; uint8_t noise, env, cut, reso, atk, rel, tone, decay, detune, sus, vol, lfo; float trim; uint8_t nzd, nzr; } ShapePatch;
+/* (nzd, nzr: the cutoff jumps to a new random place, this far, this often - POLY5's noise on the cutoff) */
+static const ShapePatch SHAPE_P[NUM_VOICES] = {
+    { SW_FM,      0,  0, 50, 72,  2,  1, 50,  0, 62,  0, 45, 82, 0, 0.80f },   /* FM KEYS */
+    { SW_SQUARE, -1, 35, 55, 54,  1,  3, 55,  0, 60, 26, 55, 66, 0, 1.07f },   /* NOISE SQ */
+    { SW_SQUARE,  0,  0, 30, 44,  4,  2, 50,  0, 58, 12, 50, 60, 0, 1.15f },   /* HOLLOW */
+    { SW_TRI,     0,  0, 20, 64,  2,  2, 55,  0, 64, 20, 60, 84, 6, 1.00f },   /* SOFT TRI */
+    { SW_FM,      1,  0, 45, 78,  2,  1, 55, 14, 56,  0, 25, 58, 0, 1.10f },   /* GLASS FM */
+    { SW_SAW,     0,  0, 45, 52, 10,  6, 60,  0,  0,  0,  0, 64, 0, 1.15f },   /* SAW */
+    { SW_SINE,    1, 45,  0, 72,  6, 10, 60,  0,  0,  0,  0, 52, 0, 0.75f },   /* AIR */
+    { SW_SAW,     0, 28, 30, 48, 10,  4, 55,  0, 60, 28, 50, 66, 0, 1.68f, 24, 45 },   /* STATIC (Lanterns of Static's saw) */
 };
 
 static const char *VOICE_NAMES_D[NUM_VOICES] = {
@@ -216,8 +237,15 @@ static const char *VOICE_NAMES_D[NUM_VOICES] = {
 static const uint16_t VOICE_COLORS_D[NUM_VOICES] = {
     0xFA8Au, 0x5E7Fu, 0xFFE0u, 0x07EFu, 0xFD20u, 0xF9E7u, 0xB71Fu, 0xFC9Fu
 };
-static const uint16_t VOICE_COLORS_E[NUM_VOICES] = {
-    0xFD20u, 0xFD20u, 0x07F4u, 0x5E7Fu, 0xF9E7u, 0xF9E7u, 0xFEA0u, 0xFFE0u   /* orange (saws, pulse), mint (ring), sky (bell), red (fold), gold (pluck), yellow (intervals) */
+/* NES (bank 8): its eight voices, and their colours (the icons': a star, a cloud, a toadstool, a coin, a
+ * daisy, a ghost, a duck, a brick block) */
+enum { VN_MALLET, VN_CHOIR, VN_FDS, VN_STUTTER, VN_DUTY, VN_REVERSE, VN_RING, VN_XYLO };
+static const char *VOICE_NAMES_N[NUM_VOICES] = {
+    "MALLET", "CHOIR", "WOW", "BRRR...",
+    "DUTY", "REVERSE", "RING", "XYLO"
+};
+static const uint16_t VOICE_COLORS_N[NUM_VOICES] = {
+    0xFE6Fu, 0x9EDDu, 0x9A1Fu, 0xFF60u, 0x0640u, 0xC5FFu, 0x0640u, 0xB283u   /* apricot, sky, purple, gold, green, lavender, green, brick */
 };
 
 static const uint16_t VOICE_COLORS_B[NUM_VOICES] = {
@@ -267,7 +295,10 @@ enum {
     VIEW_DSEQ,    /* hold SEQ on the RHYTHM bank: the drum sequencer */
     VIEW_GLOBAL,  /* hold GLO: MIDI channels */
     VIEW_FX_TAPE, /* FX, the third time: TAPE (FMEL-1's) */
-    VIEW_FX_WARM  /* FX, the fourth time: WARMTH (a little amp) */
+    VIEW_FX_WARM, /* FX, the fourth time: WARMTH (a little amp) */
+    VIEW_ARP,     /* hold ARP: the arpeggiator */
+    VIEW_FX_VIB,  /* FX, the fifth time: VIBRATO (every bank) */
+    VIEW_FX_CRUSH /* FX, the sixth time: CRUSH (v372) */
 };
 
 
@@ -277,8 +308,25 @@ static int is_home_page(int view) {
 
 static int g_view = VIEW_SPLASH;
 static int g_voice_on[NUM_VOICES];
+/* HAMMOND (hold EDIT): bank A becomes a drawbar organ - its eight buttons seven registrations and PERC */
+static int g_hm = 0;                         /* bank A is the HAMMOND */
+static int g_hm_save_a[8];                   /* (bank A's own voices, while it is) */
+static int g_hm_lit[8] = { 1, 0, 0, 0, 0, 0, 0, 1 };   /* (the HAMMOND's buttons: JAZZ and PERC to begin) */
+static int g_hm_les = 1;                     /* LESLIE: 0 OFF, 1 SLOW, 2 FAST (PRESETS; MIDI CC1) */
+static int g_org = 0;                        /* which organ hold EDIT gives: 0 HAMMOND, 1 FARFISA (SELECT in it switches; kept) */
+static int g_ff_lit[8] = { 1, 1, 1, 0, 1, 1, 0, 0 };   /* (v389: 16' 8' 4', VIBRATO, DOLCE to begin) */   /* (the FARFISA's buttons, v382: 16' 8' 4' 2 2/3' / VIBRATO DOLCE PRINCIP STRINGS;
+                                                   8' 4', VIBRATO, PRINCIPALE to begin) */
+static int g_ff_deep = 1, g_ff_fast = 1;     /* the FARFISA's vibrato: 0 LIGHT, 1 HEAVY; FAST or SLOW (PRESETS) */
+static float g_ff_flt = 1.0f, g_ff_sflt = 0.78f;   /* (v382: the FARFISA's own FLT - open to begin; the banks' kept meanwhile) */
+static int g_org_from = 0;                   /* the bank hold EDIT came from (hold HOME there: back to it; 100 the FARFISA stop) */
+static int g_orgs = 0, g_orgs_last = 0;      /* (v383) hold EDIT's ORGANS mode: SELECT goes HAMMOND, FARFISA, LOWREY - the one last
+                                                there (0 HAMMOND, 1 FARFISA, 2 LOWREY) */
+static int g_ff_pre, g_ff_x23, g_ff_boost;             /* (the FARFISA's preset and its 2 2/3': below) */
+static int ff_pre_changed(void);
+static const char *ff_pre_name(int i);
+static float g_prev_hm_warm = -1.0f;          /* (the panel: the HAMMOND's WARMTH drawn) */
 static int g_bank = 0;                       /* 0 = bank A (organ), 1 = bank B (hold HOME), 2 = bank C (hold EDIT), 4 = WAVES; hold HOME/ENV/LFO/ARP for A/B/C/WAVES; 3 is unused */
-static int g_bank_voices[7][NUM_VOICES];     /* each bank remembers its own voice buttons */
+static int g_bank_voices[9][NUM_VOICES];     /* each bank remembers its own voice buttons (7: SHAPES, 8: NES) */
 
 /* ---- RHYTHM (bank 3, hold PLAY): an old organ's rhythm unit ----
  * Twelve drums in the manner of a late-60s rhythm box like the Rhythm Ace:
@@ -314,7 +362,7 @@ static volatile int g_rhythm_ui = 0;          /* (audio side) the RHYTHM bank is
  * PLAY and REC; one bit a drum on each step */
 #define DSEQ_STEPS 32
 static uint16_t g_dseq[DSEQ_STEPS];
-#define DSEQ_PATS 16
+#define DSEQ_PATS 32                          /* (1-16 saved in slot 3, as ever; 17-32 in slot 11) */
 typedef struct { uint16_t s[DSEQ_STEPS]; uint8_t len, pad; } DseqPat;
 static DseqPat g_dseq_bank[DSEQ_PATS];
 static volatile int g_dseq_pat = 0, g_dseq_next = -1;
@@ -337,7 +385,7 @@ static const uint16_t DRUM_LAMP[NUM_DRUMS] = {
  * whatever is on screen - for sequencing them together from a computer.
  * Index by bank: A, B, C, RHYTHM, WAVES; 0 = off. */
 static int g_midi_multi = 0;
-static int8_t g_bank_ch[5] = { 1, 2, 3, 10, 4 };
+static int8_t g_bank_ch[5] = { 1, 2, 3, 10, 0 };   /* (4: was WAVES - off) */
 static int g_glob_row = 0;                    /* the GLOBAL screen's cursor */
 static int g_note_bank = -1;                  /* (audio side) the bank for the next note_on, -1: the one on screen */
 static int g_note_ch = 0;
@@ -356,6 +404,13 @@ static int g_mo_om_ch[3] = { 1, 1, 1 };         /* NOTES: the chord's, the strin
 /* USB SPLIT (GLOBAL): the organ in mono on the left, the drums (dry, in mono)
  * on the right - to record them on two tracks */
 static int g_usb_split = 0;
+static int g_play_together = 0;
+/* PITCH BEND (MIDI): every sounding note's pitch times this - each bank its own in MULTI (A B C, by its channel),
+ * one for all otherwise (index 5: SINGLE, and the banks MULTI doesn't take). +/-2 semitones, as most synths;
+ * a controller can set it with RPN 0 (pitch bend sensitivity), 1 to 24. Glides there in ~15 ms (no zipper) */
+static float g_pb_tgt[6] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f }, g_pb_cur[6] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+static int g_pb_range = 2;    /* (+/-2 at power-on, the usual synth default; RPN 0 sets 1-24) */
+static inline float pb_of(int bank) { return g_pb_cur[(bank >= 0 && bank < 5) ? bank : 5]; }               /* GLOBAL's PLAY MODE: 0 SEPARATE (PLAY runs the screen's sequencer), 1 TOGETHER (both) */
 static int mo_send(uint32_t st, uint32_t d1, uint32_t d2) {
 #ifdef FM1_MIDI_PACKET
     return fm1_midi_send(FM1_MIDI_PACKET(st, d1, d2));
@@ -409,25 +464,38 @@ static int mo_ch(void) {
 }
 static const char *DRUM_SHORT[NUM_DRUMS] = { "BD", "SD", "RS", "HH", "CY", "CL", "CB", "BH", "BL", "CG", "MA", "GU" };
 /* ---- POCKET (bank 5, hold SCL): after Critter & Guitari's Pocket Piano ----
- * Seven modes, one at a time, on the first seven voice buttons; the eighth
- * (REC) is its BUTTON: the waveform (sine, square, triangle, saw), or in FM
- * ARP an octave jump. PLAIN (in place of the original's Mono FM) plays the
- * waveform straight, with a decay and a tone knob. Up to 4 notes. K1 and K2 are the mode's two
- * knobs, K3 reverb, K4 volume; the octave buttons stand in for TUNE. Up
- * to 8 notes (the original: 4).
- * Arpeggios and cascades start on the first note pressed, every time. */
+ * Eight voices to light and stack, one on each button - SAW (ENV), SINE (LFO), SQUARE (EDIT), TRI (GLO),
+ * LUSH (ARP: a tap; held, the ARP's window as on every bank), FM (SEQ), FOLDS (PLAY) and 5TH+OCT (REC). 5TH+OCT, LUSH
+ * and FOLDS are the old WAVES bank's, as they played there. K1 reverb, K2 delay, K3 volume, K4 its filter (its own, as
+ * the organ's FLT: open, it's off); the octave buttons
+ * stand in for TUNE. Up to 8 notes. The ARP plays it (its GLIDE slides it); vibrato is on the FX pages. */
 #define BANK_POCKET 5
-enum { PP_VIBRATO, PP_SWEEPER, PP_ARP, PP_CASCADE, PP_PLAIN, PP_FMARP, PP_GLIDER, PP_MODES };
-static int g_pp_mode = PP_VIBRATO;
-static uint8_t g_pp_wave[PP_MODES] = { 0, 2, 1, 1, 1, 0, 3 };   /* waveform; FM ARP: octave jump 0/1 */
-static float g_pp_p1[PP_MODES] = { 0.45f, 0.45f, 0.50f, 0.45f, 0.00f, 0.50f, 0.40f };
-static float g_pp_p2[PP_MODES] = { 0.30f, 1.00f, 0.50f, 0.50f, 0.80f, 0.40f, 0.20f };
+enum { PK_SINE, PK_SQUARE, PK_TRI, PK_SAW, PK_FM, PK_FIFTH, PK_LUSH, PK_FOLDS, PK_NV };
+static const int8_t PK_OF_BTN[NUM_VOICES] = { PK_SAW, PK_SINE, PK_SQUARE, PK_TRI, PK_LUSH, PK_FM, PK_FOLDS, PK_FIFTH };
+static uint8_t g_pk_lit = (1u << PK_SQUARE) | (1u << PK_LUSH);   /* (v389: SQUARE and LUSH to begin) */          /* the voices lit (as it began: the Pocket Piano's sine with vibrato) */
 static float g_pp_vol = 0.80f;
-static const char *PP_NAMES[PP_MODES] = { "VIBRATO", "SWEEPER", "OCT ARP", "CASCADE", "PLAIN", "FM ARP", "GLIDER" };
-static const char *PP_P1[PP_MODES] = { "RATE", "SPEED", "SPEED", "SPEED", "DECAY", "SPEED", "GLIDE" };
-static const char *PP_P2[PP_MODES] = { "DEPTH", "SPAN", "GATE", "GATE", "TONE", "DEPTH", "VIB" };
-static const uint16_t PP_COLORS[NUM_VOICES] = { 0xFD20u, 0x5E7Fu, 0x07E8u, 0xB71Fu, 0xFFE0u, 0xF81Fu, 0x07FFu, 0xFFFFu };
-static int pp_is_fm(int m) { return m == PP_FMARP; }
+static float g_pk_flt = 1.0f;                    /* K4: its own filter (open: as it always was) */
+static float g_pk_lp_l = 0.0f, g_pk_lp_r = 0.0f;
+static int g_pk_max = 8;                         /* its notes at most (the CPU guard: by the voices lit) */
+/* a POCKET note's cost (the CPU guard's units, measured: 38 a note, 12 each wave, FM 70, 5TH+OCT, LUSH, FOLDS theirs) */
+#ifndef PK_C_FIFTH
+#define PK_C_FIFTH 123                           /* (measured: 134, 132, 96 a note alone, against SINE's 41; x1.2 as the others) */
+#define PK_C_LUSH  120
+#define PK_C_FOLDS 77
+#endif
+static int pk_note_cost(void) {
+    int nw = 0, nl = 0;
+    for (int k = 0; k < PK_NV; k++) if ((g_pk_lit >> k) & 1u) { nl++; if (k <= 3) nw++; }
+    int c = 38 + 12 * nw + (((g_pk_lit >> PK_FM) & 1u) ? 70 : 0) + (((g_pk_lit >> PK_FIFTH) & 1u) ? PK_C_FIFTH : 0)
+          + (((g_pk_lit >> PK_LUSH) & 1u) ? PK_C_LUSH : 0) + (((g_pk_lit >> PK_FOLDS) & 1u) ? PK_C_FOLDS : 0);
+#ifndef LOWREY_OWN_MASTER
+    if (nl >= 3) c = c * 27 / 20;                 /* (a stack of three or more: x1.35 on the FM-1, as OMNI's) */
+#endif
+    (void)nl;
+    return c;
+}
+static const char *PK_BTN_NAMES[NUM_VOICES] = { "SAW", "SINE", "SQUARE", "TRI", "LUSH", "FM", "FOLDS", "5TH+OCT" };
+static const uint16_t PP_COLORS[NUM_VOICES] = { 0xF81Fu, 0x5E7Fu, 0x07E8u, 0xB71Fu, 0xFD20u, 0x07FFu, 0xF9E7u, 0xFFE0u };   /* (each voice's colour, as before) */
 /* ---- OMNI (bank 6: SELECT past POCKET, or hold OCT- and OCT+ together) ----
  * An Omnichord, played as an organ: the low keys F3..E4 pick the chord's root
  * (chord and bass sound while one is held, or stay with HOLD), the upper white keys
@@ -437,6 +505,15 @@ static int pp_is_fm(int m) { return m == PP_FMARP; }
  * harp, chord and bass after Chordian (Jan125's OM-84 emulator, CC0 1.0), its
  * single-cycle waves Chordian's. With a beat going, the bass plays on the kicks. */
 #define BANK_OMNI 6
+/* SHAPES (bank 7: SELECT past WAVES): eight small synths after POLY5 (questron5000, GPL-3.0); each note
+ * goes to the next one lit (ROBIN), a lit one at random (RANDOM) or to all the lit ones (UNISON) */
+#define BANK_SHAPES 7
+#define BANK_NES 8                               /* NES: chip sounds (SELECT past SHAPES) */
+enum { SH_ROBIN, SH_RANDOM, SH_UNISON, SH_MODES };
+static int g_sh_mode = SH_RANDOM;          /* (v389: RANDOM to begin) */
+static int g_sh_next = 0, g_sh_last = -1;      /* ROBIN: the one whose turn it is; RANDOM: the one before */
+static volatile float g_sh_hit[8];             /* the screen: a shape's jump when its voice plays (the screen lets it fall) */
+static int g_sh_flute_only = 0;                 /* (a note for the flute alone: no voice, no turn) */
 enum { OM_MAJ, OM_MIN, OM_7, OM_M7, OM_MIN7, OM_DIM, OM_AUG, OM_SUS4, OM_ADD9, OM_NTYPES };
 static volatile int g_om_type = OM_MAJ;           /* the chord type picked */
 static volatile int g_om_root = 0;                /* its root, 0 = C */
@@ -448,20 +525,25 @@ static int g_om_on[4] = { 0, 1, 0, 1 };           /* VOICE (picked with ALGORITH
 /* the first button: a bank slot (ALGORITHM picks A, B, C, W or P). On, the strum plate and
  * the chord play that bank's voices as they're selected there - for P, POCKET's waveform
  * (its arpeggiators left out) */
-static volatile int g_om_bsel = 0;                /* 0 A, 1 B, 2 C, 3 POCKET, 4 WAVES (ALGORITHM: A B C W P) */
-#define OM_BSEL_N 5
-static const char *OM_BSEL_NAMES[OM_BSEL_N] = { "BANK A", "BANK B", "BANK C", "POCKET", "WAVES" };
-static const char OM_BSEL_LETTER[OM_BSEL_N] = { 'A', 'B', 'C', 'P', 'W' };
-static const uint16_t OM_BSEL_COL[OM_BSEL_N] = { 0xFE60u, 0x5E7Fu, 0xFB56u, 0xFD20u, 0x37F9u };
-static const int OM_BSEL_NEXT[OM_BSEL_N] = { 1, 2, 4, 0, 3 };   /* A B C W P, round */
-static const int OM_BSEL_PREV[OM_BSEL_N] = { 3, 0, 1, 4, 2 };
+static volatile int g_om_bsel = 0;                /* 0 A, 1 B, 2 C, 3 POCKET, 4 FARFISA, 7 SHAPES, 8 XYLO (ALGORITHM: A B C S X P F) */
+#define OM_BSEL_N 9                               /* (5, 6: never picked) */
+#define OM_FF 4                                   /* (v386) the FARFISA in the bank slot: its tabs as last set in the organ */
+static const char *OM_BSEL_NAMES[OM_BSEL_N] = { "LOWREY", "THRIFT", "GLITCH", "POCKET", "FARFISA", "", "", "SHAPES", "XYLO" };   /* (v388: bank B THRIFT, C GLITCH) */
+static const char OM_BSEL_LETTER[OM_BSEL_N] = { 'L', 'T', 'G', 'P', 'F', 'A', 'A', 'S', 'X' };   /* (8: XYLO, from SAMPLES) */
+static const uint16_t OM_BSEL_COL[OM_BSEL_N] = { 0xFE60u, 0x5E7Fu, 0xFB56u, 0xFD20u, 0x9E9Du, 0xFE60u, 0xFE60u, 0x7E5Cu, 0xD8A7u };
+static const int OM_BSEL_NEXT[OM_BSEL_N] = { 1, 2, 7, 4, 0, 0, 0, 8, 3 };   /* A B C S X P F, round */
+static const int OM_BSEL_PREV[OM_BSEL_N] = { 4, 0, 1, 8, 3, 0, 0, 2, 7 };
 /* each voice's level, so whatever's picked sits about level with the harp (measured) */
-static const float OM_VGAIN[5][8] = {
+#define OM_SHAPES_GAIN 0.55f                       /* SHAPES: one voice a note, level with WAVES there (measured) */
+static const float OM_VGAIN[OM_BSEL_N][8] = {
     { 0.54f, 1.27f, 0.63f, 1.33f, 1.27f, 0.76f, 0.56f, 1.00f },   /* A: FLUTE HARPSI HORN REED STRINGS VOX VIBES BASS */
     { 0.60f, 3.00f, 1.00f, 0.68f, 0.71f, 1.20f, 0.38f, 0.70f },   /* B: LOWREY CHIP PIANO PS-20 M.BOX AOL WARM HIGH */
     { 0.60f, 1.12f, 1.26f, 1.28f, 1.46f, 1.06f, 1.00f, 1.88f },   /* C: LOWREY FUZZ GLITCH FLICKER BURST CRUSH WASH STEPS */
     { 0 },                                                         /* (3: POCKET, its own) */
     { 1.25f, 1.25f, 1.25f, 1.20f, 1.35f, 1.20f, 1.00f, 1.00f },   /* WAVES: PWM LUSH RING BELL GROWL FOLDS PLUCK 5TH+OCT */
+    { 0 }, { 0 },                                                  /* (5, 6: never picked) */
+    { OM_SHAPES_GAIN, OM_SHAPES_GAIN, OM_SHAPES_GAIN, OM_SHAPES_GAIN, OM_SHAPES_GAIN, OM_SHAPES_GAIN, OM_SHAPES_GAIN, OM_SHAPES_GAIN },   /* SHAPES: all as loud as each other already */
+    { 0.88f, 0.99f, 0.83f, 1.15f, 0.91f, 1.12f, 0.87f, 0.86f },   /* XYLO (SAMPLES' voices: REVERSE or XYLO play) */
 };
 #define OM_MEL_GAIN 0.55f                          /* the Mellotron flute, when it's on (SAVE screen) */
 #define OM_MEL_LIFT (0.7071f * 1.6f)               /* ... and in OMNI the flute itself +4 dB: it sat 3 dB under the other
@@ -484,19 +566,47 @@ static int om_octave(void);
 /* is this button lit / its card on? On the RHYTHM bank: the beat picked;
  * on POCKET: the mode, and the BUTTON when it is off its first setting */
 static int voice_lit(uint32_t v) {
-    if (g_bank == BANK_POCKET) return (v < PP_MODES) ? ((int)v == g_pp_mode) : (g_pp_wave[g_pp_mode] != 0);
+    if (g_bank == BANK_POCKET) {
+        return (int)((g_pk_lit >> PK_OF_BTN[v]) & 1u);
+    }
     if (g_bank == BANK_OMNI) return (v < 4u) ? g_om_on[v] : (g_om_type == OM_BTN_TYPE[v]);
     return (g_bank == BANK_RHYTHM) ? ((int)v == g_beat_sel[0] || (int)v == g_beat_sel[1]) : g_voice_on[v];
 }
-static float g_e_pos[NUM_VOICES];            /* bank E: where each voice is in its table (0..1), for its icon */
 static int g_cig = 0;                        /* STRINGS: how far the cigarette has burned (0..7) */
 static uint32_t g_cig_ms = 0u, g_cig_quiet_ms = 0u;
 static uint32_t g_dt_ms = 0u;
 static int g_octave_shift = 0; /* -2 .. +2 octaves */
 static int g_hold_on = 0;
+/* the ARPEGGIATOR (hold ARP: its window): the keys held, played one at a time on the BPM's clock, through the
+ * bank's own voices - banks A, B, C, WAVES and SHAPES (POCKET has its own, OMNI its strums). GLIDE: one note at a
+ * time, sliding from note to note (the voices lit, as one). OFF: nothing of it anywhere (as before it was). */
+/* POLYGLD (v365, v366): chords and a gliding lead together - keys struck together (rolled: each within 50 ms of the last; two keys both held, the second up to 105 ms late) are a chord and hold
+ * still; a key struck on its own is the lead, sliding from the lead before it (if it's sounding, or was let go in the
+ * last 0.15 s). Let the lead's key go with an earlier lead key still down: it slides back there. GLIDE and VIB its. */
+enum { ARP_OFF, ARP_UP, ARP_DOWN, ARP_UPDOWN, ARP_RANDOM, ARP_CASCADE, ARP_SWEEP, ARP_GLIDE, ARP_PGLIDE, ARP_MODES };
+static const char *ARP_NAMES[ARP_MODES] = { "OFF", "UP", "DOWN", "UP-DOWN", "RANDOM", "CASCADE", "SWEEPER", "GLIDE", "POLYGLD" };
+#define ARP_IS_GLIDE(m) ((m) == ARP_GLIDE || (m) == ARP_PGLIDE)   /* (GLIDE and POLYGLD: the GLIDE and VIB knobs, not on OMNI) */
+#define ARP_RATES 6
+static const char *ARP_RATE_NAMES[ARP_RATES] = { "1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32" };
+static const float ARP_RATE_BEATS[ARP_RATES] = { 1.0f, 0.5f, 1.0f / 3.0f, 0.25f, 1.0f / 6.0f, 0.125f };
+static int g_arp_mode = ARP_OFF, g_arp_last = ARP_UP;   /* (tap ARP in its window: OFF, or back to the last one) */
+static int arp_cs_shift(int l, int c2, int v);
+static int g_arp_rate = 3, g_arp_oct = 1;               /* 1/16; octaves 1..4 (SWEEPER: its span) */
+static float g_arp_gate = 0.5f, g_arp_glide = 0.35f, g_arp_vib = 0.0f;   /* each step's length; GLIDE's time and VIB (as POCKET's GLIDER) */
+static int arp_omni(void);                       /* the ARP on, on OMNI: it plays the chord (none held) */
+static volatile int g_arp_reset = 0;                    /* (the mode changed: its notes go, it starts again) */
 
 /* Envelope & Filter controls (0.0f .. 1.0f) */
-static float g_attack = 0.04f;        /* maps to ~2ms .. 450ms */
+static float g_attack = 0.04f;        /* maps to ~2 ms .. 3 s (attack_ms) */
+/* ATTACK's time: up to the default (4 %) as it always was (2 ms + 440 ms x it); past that, on to 3 s at 100 % - the
+ * bottom half still quick (0.36 s at 50 %), the top half the long swells (1.1 s at 75 %) (v362; it was 0.44 s at 100 %) */
+static float attack_ms(float k) {
+    float ms = 2.0f + k * 440.0f;
+    if (k > 0.04f) { float t = k - 0.04f; ms += 3013.0f * t * t * t * t; }
+    return ms;
+}
+static int g_atk_slow = 0;            /* ATTACK past the default: the fade-in curved (an even swell to the ear), and a key let
+                                         go mid-fade lets go from there (v362) */
 static float g_decay = 0.55f;         /* maps to ~60ms .. 3260ms (KNOB3) */
 static float g_filter_cutoff = 0.78f; /* low-pass cutoff (KNOB4) */
 static float g_mel_level = 0.0f;      /* Mellotron flute layer (SAVE screen, KNOB2); 0 = off */
@@ -509,20 +619,33 @@ static float g_mel_last = 0.90f;      /* its last level above 0: what holding SA
  * K4 swing, SELECT moves the step cursor (stopped). It keeps playing when you
  * leave the screen. The clock and the notes run in audio(); loop() only
  * sends requests. */
-#define SEQ_STEPS 32                       /* up to 32; it starts at 16 */
+#define SEQ_STEPS 64                       /* up to 64; it starts at 16 */
+#define SEQ_HALF  32                       /* the saves keep steps 1-32 as before; 33-64 in slots of their own */
 static uint8_t g_seq[SEQ_STEPS][4];       /* MIDI notes, 0 = none */
 static uint16_t g_seq_nlen[SEQ_STEPS][4];  /* each note's length in ticks (24 a step); 0: the gate (K3) */
-/* 16 patterns: the one playing lives in g_seq (and its length, gate and swing); the others here,
+/* 32 patterns: the one playing lives in g_seq (and its length, gate and swing); the others here,
  * their notes' lengths in quarter steps (6 ticks) */
-#define SEQ_PATS 16
-typedef struct { uint8_t n[SEQ_STEPS][4]; uint8_t q[SEQ_STEPS][4]; uint8_t len, gate, swing, pad; } SeqPat;
+#define SEQ_PATS 32                        /* (1-16 in slots 1-2 and 4-5, as ever; 17-32 in slots 7-10) */
+typedef struct { uint8_t n[SEQ_HALF][4]; uint8_t q[SEQ_HALF][4]; uint8_t len, gate, swing, pad; } SeqPat;   /* steps 1-32 (as ever) */
+typedef struct { uint8_t n[SEQ_HALF][4]; uint8_t q[SEQ_HALF][4]; } SeqPatX;                                  /* steps 33-64 */
 static SeqPat g_seq_bank[SEQ_PATS];
+static SeqPatX g_seq_bankx[SEQ_PATS];
 static int g_seq_pat = 0, g_seq_next = -1;   /* the pattern on; the one queued (-1: none) */
 static int g_seq_len = 16;
 static int g_seq_bpm = 110;
 static float g_seq_gate = 0.5f;           /* of a step */
 static float g_seq_swing = 0.0f;          /* 0 straight .. 1 a triplet feel */
 static volatile int g_seq_play = 0, g_seq_rec = 0;
+/* the METRONOME (GLO on the sequencer screens): a beep on each beat while recording live (PLAY and REC on),
+ * higher on the first of each bar - as a volca's */
+static int g_met_on = 0;
+static volatile int g_met_hit = 0, g_met_at = 0;   /* a beep to start: 1 a beat, 2 a bar; at sample g_met_at of the block */
+static int g_met_n = 0, g_met_dn = 0;              /* the steps since PLAY (the sequencer's, the drum sequencer's) */
+static float g_met_env = 0.0f, g_met_ph = 0.0f, g_met_inc = 0.0f;
+static int met_live(void);
+static void met_step(int n, int at) {               /* a step: on a beat, a beep */
+    if (met_live() && (n & 3) == 0) { g_met_hit = (n & 15) == 0 ? 2 : 1; g_met_at = at; }
+}
 static volatile int g_seq_step = 0;       /* the step playing */
 static uint32_t g_seq_tick = 0u, g_seq_clk = 0u;
 static volatile int g_seq_cur = 0;        /* the step-recording cursor */
@@ -542,7 +665,7 @@ static float g_rev_tone = 0.45f;     /* REVERB: TONE (the tails' colour) */
 static int g_rev_type = 0;           /* REVERB: 0 HALL, 1 PLATE */
 static float g_tape_drive = 0.0f, g_tape_wow = 0.0f, g_tape_flut = 0.0f, g_tape_hiss = 0.0f;   /* TAPE: off */
 /* hold FX: the TAPE on (as you last had it, or FMEL-1's tape the first time) or off */
-static float g_tape_last[4] = { 0.33f, 0.5f, 0.5f, 0.2f };   /* ~FMEL-1's defaults: DRIVE 22, WOW 28, FLUTTER 22, HISS 12 */
+static float g_tape_last[4] = { 0.33f, 0.3f, 0.3f, 0.15f };   /* tamer than FMEL-1's (v381): WOW ~2.7 cents, FLUTTER ~1.4, less hiss */
 static int tape_is_on(void) { return (g_tape_drive + g_tape_wow + g_tape_flut + g_tape_hiss) > 0.004f; }
 static void tape_toggle(void) {
     if (tape_is_on()) {
@@ -611,10 +734,59 @@ __attribute__((unused)) static void cpu_govern(uint32_t us) {
  * Before the TAPE, the ECHO and the REVERB: the amp, then the four-track. Hold FX on its
  * page: on (as you last had it) or off. */
 static float g_warm = 0.0f, g_warm_last = 0.4f;
+/* VIBRATO (FX, the fifth page): the whole sound's pitch wobbling - as a vibrato pedal does it, a short delay swinging
+ * (the drums left out). DEPTH up to 2 semitones (as POCKET's VIB had it), RATE 2 .. 9 Hz. Off: 0 depth; holding FX on
+ * its page turns it on (as you last had it) or off */
+static float g_vib = 0.0f, g_vib_last = 0.5f, g_vib_rate = 0.5f;
+static int vib_is_on(void) { return g_vib > 0.004f; }
+static void vib_toggle(void) {
+    if (vib_is_on()) { g_vib_last = g_vib; g_vib = 0.0f; }
+    else g_vib = g_vib_last > 0.02f ? g_vib_last : 0.5f;
+}
+static float vib_hz(void) { return 2.0f + 7.0f * g_vib_rate; }
+/* CRUSH (FX, the sixth page; v372): one knob, AMOUNT - the sound sampled coarser and fewer bits as it goes up: the first
+ * third an old sampler's grit (44 kHz down toward 16, 16 bits toward 12), the middle lo-fi (8 kHz, 8 bits), the top it
+ * breaks up - the samples' lengths jittering, and near the end short slices of it stuttering (a skipping CD) - down to
+ * ~2.5 kHz and 4 bits. The organ's side (and POCKET), after FLT, before the VIBRATO, WARMTH, TAPE, echo and room.
+ * Off: 0 (nothing changes); holding FX on its page turns it on (as you last had it) or off */
+/* (v378) two stepped knobs: BITS - OFF, 12, 10, 8, 7, 6, 5, 4, 3 - and RATE - OFF, 22, 16, 11, 8, 6, 4, 3 kHz, then GLITCH
+ * (2.5 kHz, its samples' lengths jittering and short slices of it stuttering, a skipping CD). Either up: on */
+static const uint8_t CR_BITS[9] = { 0, 12, 10, 8, 7, 6, 5, 4, 3 };
+static const uint16_t CR_RATE[9] = { 0, 22050, 16000, 11025, 8000, 6000, 4000, 3000, 2500 };
+static const char *CR_RNAME[9] = { "OFF", "22K", "16K", "11K", "8K", "6K", "4K", "3K", "GLITCH" };
+static int g_cr_b = 0, g_cr_r = 0, g_cr_bl = 3, g_cr_rl = 3;   /* (now, and as last on: 8 bits, 11 kHz to begin) */
+static int crush_is_on(void) { return g_cr_b > 0 || g_cr_r > 0; }
+static void crush_toggle(void) {
+    if (crush_is_on()) { g_cr_bl = g_cr_b; g_cr_rl = g_cr_r; g_cr_b = g_cr_r = 0; }
+    else { g_cr_b = g_cr_bl; g_cr_r = g_cr_rl; if (!g_cr_b && !g_cr_r) { g_cr_b = 3; g_cr_r = 3; } }
+}
 static int warm_is_on(void) { return g_warm > 0.004f; }
 static void warm_toggle(void) {
     if (warm_is_on()) { g_warm_last = g_warm; g_warm = 0.0f; }
     else g_warm = g_warm_last > 0.02f ? g_warm_last : 0.4f;
+}
+/* HAMMOND in and out: its own buttons and its own WARMTH swapped in; out, bank A's voices and the WARMTH the other banks
+ * had put back (each kept for next time) */
+static float g_hm_warm = 0.0f, g_hm_warm_last = 0.4f, g_hm_sw = 0.0f, g_hm_swl = 0.4f;
+static int *org_lit(void) { return g_org ? g_ff_lit : g_hm_lit; }   /* (the organ on now: its buttons kept here) */
+static void hm_enter(void) {
+    for (int v = 0; v < 8; v++) { g_hm_save_a[v] = g_voice_on[v]; g_voice_on[v] = org_lit()[v]; }
+    g_hm_sw = g_warm; g_hm_swl = g_warm_last; g_warm = g_hm_warm; g_warm_last = g_hm_warm_last;
+    if (g_org) { g_ff_sflt = g_filter_cutoff; g_filter_cutoff = g_ff_flt; }
+    g_hm = 1;
+}
+static void hm_exit(void) {
+    for (int v = 0; v < 8; v++) { org_lit()[v] = g_voice_on[v]; g_voice_on[v] = g_hm_save_a[v]; }
+    g_hm_warm = g_warm; g_hm_warm_last = g_warm_last; g_warm = g_hm_sw; g_warm_last = g_hm_swl;
+    if (g_org) { g_ff_flt = g_filter_cutoff; g_filter_cutoff = g_ff_sflt; }
+    g_hm = 0;
+}
+static void org_switch(int o) {               /* (in the organ, bank A on: HAMMOND <-> FARFISA, each its own buttons) */
+    if (o == g_org) return;
+    for (int v = 0; v < 8; v++) org_lit()[v] = g_voice_on[v];
+    if (o) { g_ff_sflt = g_filter_cutoff; g_filter_cutoff = g_ff_flt; } else { g_ff_flt = g_filter_cutoff; g_filter_cutoff = g_ff_sflt; }
+    g_org = o;
+    for (int v = 0; v < 8; v++) g_voice_on[v] = org_lit()[v];
 }
 /* the amp's preamp: a rounded clip (a soft tanh), straight to about a third, flat past 3 */
 static inline float warm_sat(float x) {
@@ -627,10 +799,22 @@ static inline float warm_sat(float x) {
 typedef struct {
     int active;
     int sustained;
+    int xfrz;         /* SAMPLES: sounding when HOLD went on - its XYLO sounds frozen where they were */
     int note_idx;     /* keyboard: key 0..26; MIDI: MIDI note number 0..127 */
     int is_midi;      /* 1 = played from MIDI: true pitch, no octave shift */
     float phase;      /* main oscillator (flute/harpsi/horn/reed/strings) */
     float phase_vib;  /* vibrato oscillator (vox/vibes) */
+    float fl_dph;     /* (FLUTE's phase ahead of the note's own, after riding VIBES: kept, so nothing jumps) */
+    float vh_g;       /* (VIBES' level: fades in or out over 6 ms when it is turned on or off under a sounding note) */
+    int8_t atk_sq;          /* (in a curved swell: ATTACK past the default, v362) */
+    float phase_hm, hm_pg;   /* (HAMMOND: the 16' tonewheel's turn; PERC's level, falling) */
+    int16_t hm_ck;          /* (HAMMOND: samples of key click left) */
+    const float *rd_tb;     /* (REED's table for this note's pitch, chosen a block at a time) */
+    const float *vh_tb;     /* (VIBES' table for this note's pitch, chosen a block at a time) */
+    int8_t vh_was, vh_fo;   /* (VIBES lit last block - -1: the note's first; fading out) */
+    float soft_step;  /* (bank A at ATTACK 0: its fade-in a sample, 0 = none) */
+    float phase_vh;   /* VIBES: its own (the Teenie Genie's vibraharp - its own vibrato) */
+    float phase_f23;  /* FARFISA: the 2 2/3' footage's own (a tempered fifth: not locked to the note's) */
     float phase_sub;  /* half-speed oscillator (bass) */
     float env;
     int stage;        /* 0 = attack, 1 = decay/sustain, 2 = release */
@@ -686,6 +870,10 @@ typedef struct {
     float om_kfade;                  /* ... how fast, per sample (0.975: about 4 ms; 0.996: about 25 ms) */
     uint8_t om_wait;                 /* OMNI: starts a block late (5.8 ms), while the notes it replaced fade out */
     uint8_t om_soft;                 /* OMNI: the bank slot's chord - eases in (4 ms) straight to its held level */
+    uint8_t om_ff;                   /* OMNI: a FARFISA note (the bank slot's F) - bank A's, played by the FARFISA (v386) */
+    uint8_t ff_p8, ff_xp, ff_xn;     /* FARFISA: the semitone its tables are for (0: none yet); on a change (a chord sliding,
+                                        a glide, a bend) the last ones, faded out over ff_xn samples - no click (v391) */
+    float pmul;                      /* the ARP's GLIDE and SWEEPER: the pitch times this (1: as it is) */
 } NoteVoice;
 /* bank C state, per voice, so any of them can be on together */
 enum { CF_FZ_PH, CF_FZ_K, CF_FZ_KT, CF_FZ_DC, CF_FZ_GATE,
@@ -711,10 +899,12 @@ static uint32_t g_prev_notes_mask = 0u;
 static float g_lfo_phase = 0.0f;
 static float g_lp_l = 0.0f;
 static float g_lp_r = 0.0f;
+static float g_lp1_l = 0.0f, g_lp1_r = 0.0f;   /* (FLT's first pole: two now, as FMEL-1's TONE, v363) */
 
 /* Oscilloscope capture: filtered dry mix written by audio(), read by the screen */
 #define SCOPE_BUF_LEN 2048u
-static float g_scope_buf[SCOPE_BUF_LEN];
+static int16_t g_scope_buf[SCOPE_BUF_LEN];        /* (the scope's picture only: 16-bit, half the memory) */
+static float g_nscr_l[FM1_AUDIO_BLOCK], g_nscr_r[FM1_AUDIO_BLOCK];   /* a note rendered on its own, before it's mixed in */
 static volatile uint32_t g_scope_w = 0u;
 static uint32_t g_truck_step = 0u;
 
@@ -763,6 +953,9 @@ static inline float rv_sine(uint32_t ph) {        /* a full cycle over 2^32 -> -
 static inline float rv_tap(const RvLine *l, uint32_t k) {   /* written k samples ago */
     return (float)g_rv_mem[l->o + (l->i >= k ? l->i - k : l->i + l->n - k)];
 }
+static inline float rv_end(const RvLine *l) {      /* its oldest sample (written its whole length ago): rv_tap(l, l->n) */
+    return (float)g_rv_mem[l->o + l->i];
+}
 static inline float rv_tapf(const RvLine *l, float k) {     /* k samples ago, between two */
     uint32_t ki = (uint32_t)k;
     float f = k - (float)ki, a = rv_tap(l, ki), b = rv_tap(l, ki + 1u);
@@ -802,13 +995,13 @@ static void rv_hall_gains(float size) {
 }
 static void rv_hall(float x, float kd, float *ol, float *or_) {
     float y[8], t, p0, p1, p2, p3, p4, p5, p6;
-    x = rv_ap(&g_rvl[8], rv_tap(&g_rvl[8], RV_HL_AP[0]), x, 0.7f);
-    x = rv_ap(&g_rvl[9], rv_tap(&g_rvl[9], RV_HL_AP[1]), x, 0.625f);
+    x = rv_ap(&g_rvl[8], rv_end(&g_rvl[8]), x, 0.7f);
+    x = rv_ap(&g_rvl[9], rv_end(&g_rvl[9]), x, 0.625f);
     g_rv_ph += 72944u;                           /* (0.37 Hz, 0.74 on the odd lines) */
     for (uint32_t k = 0; k < 8u; k++) {
         float e;
         if ((0x69u >> k) & 1u) {                 /* 0 3 5 6: TONE's low-pass */
-            e = rv_tap(&g_rvl[k], RV_HL_LEN[k]);
+            e = rv_end(&g_rvl[k]);
             g_rv_lp[k] += (e - g_rv_lp[k]) * kd;
             e = g_rv_lp[k];
         } else                                   /* 1 2 4 7: drifting */
@@ -833,27 +1026,27 @@ static void rv_hall(float x, float kd, float *ol, float *or_) {
 static void rv_plate(float x, float kd, float dec, float *ol, float *or_) {
     float a, b, dd2 = dec + 0.15f;
     dd2 = dd2 > 0.5f ? 0.5f : (dd2 < 0.25f ? 0.25f : dd2);
-    float fbl = rv_tap(&g_rvl[R_D2R], RV_DS(3163)), fbr = rv_tap(&g_rvl[R_D2L], RV_DS(3720));
+    float fbl = rv_end(&g_rvl[R_D2R]), fbr = rv_end(&g_rvl[R_D2L]);
     rv_push(&g_rvl[R_PRE], x);
-    x = rv_tap(&g_rvl[R_PRE], 221u);
+    x = rv_end(&g_rvl[R_PRE]);
     g_rv_bw += (x - g_rv_bw) * 0.91f;            /* the input's bandwidth */
-    x = rv_ap(&g_rvl[R_IN1], rv_tap(&g_rvl[R_IN1], RV_DS(142)), g_rv_bw, 0.75f);
-    x = rv_ap(&g_rvl[R_IN2], rv_tap(&g_rvl[R_IN2], RV_DS(107)), x, 0.75f);
-    x = rv_ap(&g_rvl[R_IN3], rv_tap(&g_rvl[R_IN3], RV_DS(379)), x, 0.625f);
-    x = rv_ap(&g_rvl[R_IN4], rv_tap(&g_rvl[R_IN4], RV_DS(277)), x, 0.625f);
+    x = rv_ap(&g_rvl[R_IN1], rv_end(&g_rvl[R_IN1]), g_rv_bw, 0.75f);
+    x = rv_ap(&g_rvl[R_IN2], rv_end(&g_rvl[R_IN2]), x, 0.75f);
+    x = rv_ap(&g_rvl[R_IN3], rv_end(&g_rvl[R_IN3]), x, 0.625f);
+    x = rv_ap(&g_rvl[R_IN4], rv_end(&g_rvl[R_IN4]), x, 0.625f);
     g_rv_ph += 175304u;                          /* (the tank's swing: 0.9 Hz) */
     float ms = rv_sine(g_rv_ph) * (float)RV_EXC, mc = rv_sine(g_rv_ph + 0x40000000u) * (float)RV_EXC;
     a = rv_ap(&g_rvl[R_APL], rv_tapf(&g_rvl[R_APL], (float)RV_DS(672) + ms), x + fbl * dec, -0.7f);
     rv_push(&g_rvl[R_D1L], a);
-    b = rv_tap(&g_rvl[R_D1L], RV_DS(4453));
+    b = rv_end(&g_rvl[R_D1L]);
     g_rv_lp[0] += (b - g_rv_lp[0]) * kd;
-    b = rv_ap(&g_rvl[R_AP2L], rv_tap(&g_rvl[R_AP2L], RV_DS(1800)), g_rv_lp[0] * dec, dd2);
+    b = rv_ap(&g_rvl[R_AP2L], rv_end(&g_rvl[R_AP2L]), g_rv_lp[0] * dec, dd2);
     rv_push(&g_rvl[R_D2L], b);
     a = rv_ap(&g_rvl[R_APR], rv_tapf(&g_rvl[R_APR], (float)RV_DS(908) + mc), x + fbr * dec, -0.7f);
     rv_push(&g_rvl[R_D1R], a);
-    b = rv_tap(&g_rvl[R_D1R], RV_DS(4217));
+    b = rv_end(&g_rvl[R_D1R]);
     g_rv_lp[1] += (b - g_rv_lp[1]) * kd;
-    b = rv_ap(&g_rvl[R_AP2R], rv_tap(&g_rvl[R_AP2R], RV_DS(2656)), g_rv_lp[1] * dec, dd2);
+    b = rv_ap(&g_rvl[R_AP2R], rv_end(&g_rvl[R_AP2R]), g_rv_lp[1] * dec, dd2);
     rv_push(&g_rvl[R_D2R], b);
     *ol = (rv_tap(&g_rvl[R_D1R], RV_DS(266)) + rv_tap(&g_rvl[R_D1R], RV_DS(2974)) - rv_tap(&g_rvl[R_AP2R], RV_DS(1913)) +
            rv_tap(&g_rvl[R_D2R], RV_DS(1996)) - rv_tap(&g_rvl[R_D1L], RV_DS(1990)) - rv_tap(&g_rvl[R_AP2L], RV_DS(187)) -
@@ -931,7 +1124,7 @@ static void update_leds(void) {
     set_led_if_changed(FM1_BTN_OCT_UP,   (g_octave_shift > 0) ? FM1_LED_ON : FM1_LED_OFF);
 
     set_led_if_changed(FM1_BTN_HOME, FM1_LED_OFF);   /* (HOME stays dark) */
-    set_led_if_changed(FM1_BTN_FX, (g_view == VIEW_FX_REVERB || g_view == VIEW_FX_DELAY || g_view == VIEW_FX_TAPE || g_view == VIEW_FX_WARM)
+    set_led_if_changed(FM1_BTN_FX, (g_view == VIEW_FX_REVERB || g_view == VIEW_FX_DELAY || g_view == VIEW_FX_TAPE || g_view == VIEW_FX_WARM || g_view == VIEW_FX_VIB || g_view == VIEW_FX_CRUSH)
                                    ? FM1_LED_ON : ((tape_is_on() || warm_is_on()) ? FM1_LED_MID : FM1_LED_OFF));   /* (a glow: TAPE or WARMTH on) */
     set_led_if_changed(FM1_BTN_SCL, g_hold_on ? FM1_LED_ON : FM1_LED_OFF);
     /* SAVE: lit on its screen; elsewhere a mid glow while the Mellotron flute is in */
@@ -1178,9 +1371,9 @@ static void draw_splash_flag(int ripple) {
 }
 
 static void draw_splash_title_below_road(void) {
-    /* "Lowrey FM V 1.3" = 15 chars * 12px (scale 2) = 180px wide -> centered at x = 30 */
+    /* "Lowrey FM V 1.4" = 15 chars * 12px (scale 2) = 180px wide -> centered at x = 30 */
     fm1_lcd_fill_rect(0u, 188u, 240u, 52u, COL_BG_DEF);
-    draw_text_blit(30u, 194u, "Lowrey FM V 1.3", COL_GOLD_HI, COL_BG_DEF, 2u);
+    draw_text_blit(30u, 194u, "Lowrey FM V 1.4", COL_GOLD_HI, COL_BG_DEF, 2u);
 }
 
 /* Draws the static background elements of the splash screen ONCE to prevent SPI LCD flashing */
@@ -1265,6 +1458,31 @@ static void draw_splash_static_bg(void) {
 
     /* Title underneath the road (no white screen before the truck) */
     draw_splash_title_below_road();
+}
+
+/* the start screen: a shooting star across the night sky, high over the bridge (from the right, a little
+ * after a second; its tail white at the head, gold, then fading into the sky) */
+static uint16_t blend565(uint16_t a, uint16_t b, float t);
+static void draw_shooting_star(uint32_t step) {
+    /* chunky, as the rest of the picture: 2x2 "pixels" on a 2-pixel grid, three colours, its tail in steps */
+    static int nprev = 0;
+    static uint8_t prev[12][2];
+    for (int i = 0; i < nprev; i++) fm1_lcd_fill_rect(prev[i][0], prev[i][1], 2u, 2u, COL_NIGHT_SKY);
+    nprev = 0;
+    const int t0 = 14, len = 11;                 /* (80 ms steps: in at 1.1 s, across in 0.9 s) */
+    int k = (int)step - t0;
+    if (k < 0 || k >= len) return;
+    int hx = 232 - k * 23 / 2, hy = 6 + k * 21 / 5;
+    int tail = k < 2 ? 4 + 3 * k : 10;           /* (it grows its tail as it comes) - blocks */
+    uint16_t dim = blend565(COL_GOLD, COL_NIGHT_SKY, 0.5f);
+    for (int j = 0; j < tail && nprev < 12; j++) {
+        int x = (hx + j * 9 / 4) & ~1, y = (hy - j * 4 / 5) & ~1;   /* (snapped: blocky steps, not a smooth line) */
+        if (x < 0 || x > 238 || y < 2 || y > 54) continue;
+        uint16_t c = j < 1 ? COL_CREAM : j < 4 ? COL_GOLD_HI : j < 7 ? COL_GOLD : dim;
+        if (j >= 7 && (j & 1)) continue;         /* (the end of the tail broken up) */
+        fm1_lcd_fill_rect((uint32_t)x, (uint32_t)y, 2u, 2u, c);
+        prev[nprev][0] = (uint8_t)x; prev[nprev][1] = (uint8_t)y; nprev++;
+    }
 }
 
 /* Updates only the animated regions on the splash screen (stars, flag, truck + road) */
@@ -1477,7 +1695,7 @@ static void draw_voice_card_frame(uint32_t v, uint32_t x, uint32_t y, int is_on)
     if (x + W > FM1_LCD_WIDTH || y + H > FM1_LCD_HEIGHT) return;
 
     uint16_t card_bg = is_on ? COL_BTN_ON : COL_BTN_OFF;
-    uint16_t border = is_on ? (g_bank == BANK_OMNI ? OM_COLORS[v] : g_bank == BANK_POCKET ? PP_COLORS[v] : g_bank == BANK_RHYTHM ? VOICE_COLORS_D[v] : g_bank == 4 ? VOICE_COLORS_E[v] : (g_bank == 2 ? VOICE_COLORS_C[v] : (g_bank ? VOICE_COLORS_B[v] : VOICE_COLORS[v]))) : COL_BORDER;
+    uint16_t border = is_on ? (g_bank == BANK_OMNI ? OM_COLORS[v] : g_bank == BANK_POCKET ? PP_COLORS[v] : g_bank == BANK_RHYTHM ? VOICE_COLORS_D[v] : g_bank == BANK_SHAPES ? VOICE_COLORS_S[v] : g_bank == BANK_NES ? VOICE_COLORS_N[v] : (g_bank == 2 ? VOICE_COLORS_C[v] : (g_bank ? VOICE_COLORS_B[v] : (g_hm ? (g_org ? FF_COLORS[v] : HM_COLORS[v]) : VOICE_COLORS[v])))) : COL_BORDER;
 
     fm1_lcd_fill_rect(x, y, W, H, border);
     if (is_on) {
@@ -1487,12 +1705,12 @@ static void draw_voice_card_frame(uint32_t v, uint32_t x, uint32_t y, int is_on)
         fm1_lcd_fill_rect(x + 2u, y + 2u, W - 4u, H - 4u, card_bg);
     }
 
-    char short_lbl[8];
-    static const char *PP_WAVE_NAMES[4] = { "SINE", "SQUARE", "TRI", "SAW" };
-    const char *src = g_bank == BANK_OMNI ? (v == 0u ? OM_BSEL_NAMES[g_om_bsel] : OM_BTN_NAMES[v]) : g_bank == BANK_POCKET ? (v < PP_MODES ? PP_NAMES[v] : (pp_is_fm(g_pp_mode) ? (g_pp_wave[g_pp_mode] ? "OCT UP" : "OCT") : PP_WAVE_NAMES[g_pp_wave[g_pp_mode] & 3u])) :
-                      g_bank == BANK_RHYTHM ? VOICE_NAMES_D[v] : g_bank == 4 ? VOICE_NAMES_E[v] : (g_bank == 2 ? VOICE_NAMES_C[v] : (g_bank ? VOICE_NAMES_B[v] : VOICE_NAMES[v]));
+    char short_lbl[9];
+    const char *src = g_bank == BANK_OMNI ? (v == 0u ? OM_BSEL_NAMES[g_om_bsel] : OM_BTN_NAMES[v]) : g_bank == BANK_POCKET ? PK_BTN_NAMES[v] :
+                      g_bank == BANK_RHYTHM ? VOICE_NAMES_D[v] : g_bank == BANK_SHAPES ? VOICE_NAMES_S[v] : g_bank == BANK_NES ? VOICE_NAMES_N[v] : (g_bank == 2 ? VOICE_NAMES_C[v] : (g_bank ? VOICE_NAMES_B[v] : (g_hm ? (g_org ? FF_NAMES[v] : HM_NAMES[v]) : VOICE_NAMES[v])));
     uint32_t k = 0u;
-    while (src[k] != '\0' && k < 7u) {
+    const uint32_t kmax = g_bank == BANK_SHAPES ? 8u : 7u;   /* (SHAPES: eight letters fit) */
+    while (src[k] != '\0' && k < kmax) {
         short_lbl[k] = src[k];
         k++;
     }
@@ -1565,6 +1783,100 @@ static void eye_bloodshot(int is_on) {
     for (int x = 9; x <= 33; x++) {                              /* a red rim along the lower lid */
         int y = 20 + 9 - ((x - 21) * (x - 21)) / 18;
         if (y > 20 && y < IC_H && g_blit_buf[y * IC_W + x] == 0xEB0Cu) g_blit_buf[y * IC_W + x] = 0xC0A3u;
+    }
+}
+
+
+/* ---- SHAPES' icons: a wave as a solid, turning (after POLY5's shapes): saw a ramp, square a cube, triangle a
+ * pyramid, FM a diamond, sine a globe, METAL an hourglass; the noisy ones throw sparks. A note makes its shape
+ * jump (g_sh_hit, falling on the screen's clock); the next one ROBIN plays has a little arrow. */
+static uint16_t blend565(uint16_t a, uint16_t b, float t);
+static void sh_px(int x, int y, uint16_t c) { if (x >= 0 && x < IC_W && y >= 0 && y < IC_H) g_blit_buf[y * IC_W + x] = c; }
+static void sh_line(float x0, float y0, float x1, float y1, uint16_t c, int thick) {
+    float dx = x1 - x0, dy = y1 - y0, ax = dx < 0.0f ? -dx : dx, ay = dy < 0.0f ? -dy : dy;
+    int n = (int)(ax > ay ? ax : ay) + 1;
+    float sx = dx / (float)n, sy = dy / (float)n, x = x0, y = y0;
+    for (int i = 0; i <= n; i++, x += sx, y += sy) {
+        int xi = (int)(x + 0.5f), yi = (int)(y + 0.5f);
+        sh_px(xi, yi, c);
+        if (thick) sh_px(xi + 1, yi, c);
+    }
+}
+static void draw_bank_s_icon(uint32_t v, int is_on, uint16_t card_bg) {
+    static const int8_t CUBE_V[8][3] = {{-1,-1,-1},{1,-1,-1},{1,-1,1},{-1,-1,1},{-1,1,-1},{1,1,-1},{1,1,1},{-1,1,1}};
+    static const uint8_t CUBE_E[12][2] = {{0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{7,4},{0,4},{1,5},{2,6},{3,7}};
+    static const int8_t PYR_V[5][3] = {{-1,-1,-1},{1,-1,-1},{1,-1,1},{-1,-1,1},{0,1,0}};
+    static const uint8_t PYR_E[8][2] = {{0,1},{1,2},{2,3},{3,0},{0,4},{1,4},{2,4},{3,4}};
+    static const int8_t RAMP_V[6][3] = {{-1,-1,-1},{1,-1,-1},{1,-1,1},{-1,-1,1},{1,1,-1},{1,1,1}};
+    static const uint8_t RAMP_E[9][2] = {{0,1},{1,2},{2,3},{3,0},{4,5},{1,4},{2,5},{0,4},{3,5}};
+    static const int8_t DIA_V[6][3] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+    static const uint8_t DIA_E[12][2] = {{0,4},{4,1},{1,5},{5,0},{0,2},{4,2},{1,2},{5,2},{0,3},{4,3},{1,3},{5,3}};
+    static const int8_t HOUR_V[9][3] = {{-1,-1,-1},{1,-1,-1},{1,-1,1},{-1,-1,1},{-1,1,-1},{1,1,-1},{1,1,1},{-1,1,1},{0,0,0}};
+    static const uint8_t HOUR_E[16][2] = {{0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{7,4},{0,8},{1,8},{2,8},{3,8},{4,8},{5,8},{6,8},{7,8}};
+    /* GLASS FM: a quartz crystal - a six-sided prism, pointed at both ends */
+    static const float XTAL_V[14][3] = {{0.62f,-0.5f,0.0f},{0.31f,-0.5f,0.54f},{-0.31f,-0.5f,0.54f},{-0.62f,-0.5f,0.0f},{-0.31f,-0.5f,-0.54f},{0.31f,-0.5f,-0.54f},
+                                        {0.62f,0.5f,0.0f},{0.31f,0.5f,0.54f},{-0.31f,0.5f,0.54f},{-0.62f,0.5f,0.0f},{-0.31f,0.5f,-0.54f},{0.31f,0.5f,-0.54f},
+                                        {0.0f,-1.15f,0.0f},{0.0f,1.15f,0.0f}};
+    static const uint8_t XTAL_E[30][2] = {{0,1},{1,2},{2,3},{3,4},{4,5},{5,0},{6,7},{7,8},{8,9},{9,10},{10,11},{11,6},
+                                          {0,6},{1,7},{2,8},{3,9},{4,10},{5,11},{0,12},{1,12},{2,12},{3,12},{4,12},{5,12},
+                                          {6,13},{7,13},{8,13},{9,13},{10,13},{11,13}};
+    /* STATIC: a spark - spikes bursting out from a gap in its middle, long on the axes, short to the corners */
+    static const float SPARK_V[28][3] = {{0.30f,0.00f,0.00f},{1.30f,0.00f,0.00f},{-0.30f,0.00f,0.00f},{-1.30f,0.00f,0.00f},{0.00f,0.30f,0.00f},{0.00f,1.30f,0.00f},{0.00f,-0.30f,0.00f},{0.00f,-1.30f,0.00f},{0.00f,0.00f,0.30f},{0.00f,0.00f,1.30f},{0.00f,0.00f,-0.30f},{0.00f,0.00f,-1.30f},{0.17f,0.17f,0.17f},{0.49f,0.49f,0.49f},{0.17f,0.17f,-0.17f},{0.49f,0.49f,-0.49f},{0.17f,-0.17f,0.17f},{0.49f,-0.49f,0.49f},{0.17f,-0.17f,-0.17f},{0.49f,-0.49f,-0.49f},{-0.17f,0.17f,0.17f},{-0.49f,0.49f,0.49f},{-0.17f,0.17f,-0.17f},{-0.49f,0.49f,-0.49f},{-0.17f,-0.17f,0.17f},{-0.49f,-0.49f,0.49f},{-0.17f,-0.17f,-0.17f},{-0.49f,-0.49f,-0.49f}};
+    static const uint8_t SPARK_E[14][2] = {{0,1},{2,3},{4,5},{6,7},{8,9},{10,11},{12,13},{14,15},{16,17},{18,19},{20,21},{22,23},{24,25},{26,27}};
+    const ShapePatch *p = &SHAPE_P[v];
+    float hit = is_on ? g_sh_hit[v] : 0.0f;
+    if (hit < 0.0f) hit = 0.0f;
+    float size = 11.5f + 4.0f * hit;
+    float a = (float)v * 0.8f + (is_on ? (float)(g_tick_ms % 62832u) * 0.0009f : 0.4f);
+    float cs = cosf(a), sn = sinf(a);
+    uint16_t c = is_on ? VOICE_COLORS_S[v] : 0x8410u;
+    if (is_on && hit > 0.5f) c = blend565(c, 0xFFFFu, (hit - 0.5f) * 0.8f);
+    const float cx = 21.0f, cy = 19.0f;
+    int thick = hit > 0.35f;
+    float px[28], py[28];
+    #define SH_PROJ(V, nv) for (int i = 0; i < (nv); i++) { float x = (float)V[i][0], y = (float)V[i][1], z = (float)V[i][2]; \
+        float x1 = x * cs + z * sn, z1 = z * cs - x * sn; px[i] = cx + x1 * size; py[i] = cy - (y * 0.94f - z1 * 0.34f) * size; }
+    #define SH_EDGES(E, ne) for (int i = 0; i < (ne); i++) sh_line(px[E[i][0]], py[E[i][0]], px[E[i][1]], py[E[i][1]], c, thick)
+    if (v == 4u) { SH_PROJ(XTAL_V, 14); SH_EDGES(XTAL_E, 30); }        /* GLASS FM: its own (not FM KEYS' diamond) */
+    else if (v == 7u) { SH_PROJ(SPARK_V, 28); SH_EDGES(SPARK_E, 14); } /* STATIC: its own (not SAW's wedge) */
+    else if (p->wave == SW_SINE) {               /* a globe: three rings of latitude, five of longitude */
+        for (int r = 0; r < 3; r++) {
+            float lat = -1.0472f + 1.0472f * (float)r, cl = cosf(lat), sl = sinf(lat), ox = 0.0f, oy = 0.0f;
+            for (int k = 0; k <= 10; k++) {
+                float b = 0.62832f * (float)k, x = cl * cosf(b), z = cl * sinf(b);
+                float x1 = x * cs + z * sn, z1 = z * cs - x * sn;
+                float qx = cx + x1 * size, qy = cy - (sl * 0.94f - z1 * 0.34f) * size;
+                if (k) sh_line(ox, oy, qx, qy, c, thick);
+                ox = qx; oy = qy;
+            }
+        }
+        for (int mrd = 0; mrd < 2; mrd++) {        /* and two of longitude, pole to pole */
+            float b = 1.5708f * (float)mrd, cb = cosf(b), sb = sinf(b), ox = 0.0f, oy = 0.0f;
+            for (int k = 0; k <= 8; k++) {
+                float lat = -1.5708f + 0.3927f * (float)k, cl = cosf(lat), sl = sinf(lat), x = cl * cb, z = cl * sb;
+                float x1 = x * cs + z * sn, z1 = z * cs - x * sn;
+                float qx = cx + x1 * size, qy = cy - (sl * 0.94f - z1 * 0.34f) * size;
+                if (k) sh_line(ox, oy, qx, qy, c, thick);
+                ox = qx; oy = qy;
+            }
+        }
+    } else if (p->wave == SW_SAW) { SH_PROJ(RAMP_V, 6); SH_EDGES(RAMP_E, 9); }
+    else if (p->wave == SW_SQUARE) { SH_PROJ(CUBE_V, 8); SH_EDGES(CUBE_E, 12); }
+    else if (p->wave == SW_TRI) { SH_PROJ(PYR_V, 5); SH_EDGES(PYR_E, 8); }
+    else if (p->wave == SW_FM) { SH_PROJ(DIA_V, 6); SH_EDGES(DIA_E, 12); }
+    else { SH_PROJ(HOUR_V, 9); SH_EDGES(HOUR_E, 16); }
+    #undef SH_PROJ
+    #undef SH_EDGES
+    if (is_on && p->noise) {                     /* the noisy ones: sparks, more of them while they play */
+        uint32_t r = (g_tick_ms / 70u) * 2654435761u + v * 40503u;
+        int nsp = 3 + (int)(hit * 9.0f);
+        for (int k = 0; k < nsp; k++) {
+            r ^= r << 13; r ^= r >> 17; r ^= r << 5;
+            sh_px((int)(r % 40u) + 1, (int)((r >> 8) % 36u) + 1, blend565(c, card_bg, 0.35f));
+        }
+    }
+    if (is_on && g_sh_mode == SH_ROBIN && (int)v == g_sh_next) {   /* next in turn: a little gold arrow */
+        for (int k = 0; k < 4; k++) for (int x = -3 + k; x <= 3 - k; x++) sh_px(21 + x, 1 + k, COL_GOLD_HI);
     }
 }
 
@@ -1862,399 +2174,36 @@ static uint32_t g_tape_ms = 0u;
 static int g_moon = 0;             /* HUSH: 0 = behind the clouds ... 6 = clouds parted, glowing */
 static uint32_t g_moon_ms = 0u;
 
-/* Four of TastyWaves' factory wavetables (marksweiss/tastywaves, GPL-3.0; made by its
- * tools/gen_wavetables.py, no third-party data): SAWSQ and FOLD. Every other
- * frame of 32 (16 kept). Per frame: 6 band-limited levels, level L = 256 >> L samples
+/* Two of TastyWaves' factory wavetables (marksweiss/tastywaves, GPL-3.0; made by its
+ * tools/gen_wavetables.py, no third-party data): SAWSQ (its first frame) and FOLD. Every other
+ * frame of 32 (16 kept). For POCKET's LUSH and FOLDS (once WAVES'). Per frame: 6 band-limited levels, level L = 256 >> L samples
  * plus a guard sample, at WTE_LEVEL_OFF[L]; level L keeps harmonics 1 .. 64 >> L. */
-static const int16_t WTE[2][16][510] = {
-    { /* SAWSQ */
-      {
-        0,22050,29490,25237,22097,24244,25837,23966,22501,23615,24384,23099,22128,22863,23301,22283,21550,22087,22345,21480,20887,21302,21448,20682,
-        20182,20514,20582,19886,19453,19725,19735,19092,18709,18934,18901,18298,17954,18143,18075,17505,17193,17352,17255,16712,16426,16561,16439,15919,
-        15655,15769,15627,15127,14882,14977,14817,14334,14106,14185,14010,13542,13328,13393,13204,12749,12549,12601,12399,11957,11769,11809,11596,11164,
-        10987,11017,10793,10372,10205,10225,9991,9580,9422,9433,9190,8787,8639,8641,8389,7995,7855,7849,7589,7203,7070,7057,6790,6411,
-        6285,6264,5990,5618,5500,5472,5191,4826,4715,4680,4392,4034,3929,3888,3593,3242,3144,3096,2795,2450,2358,2304,1996,1657,
-        1572,1511,1198,865,786,719,399,73,0,-73,-399,-719,-786,-865,-1198,-1511,-1572,-1657,-1996,-2304,-2358,-2450,-2795,-3096,
-        -3144,-3242,-3593,-3888,-3929,-4034,-4392,-4680,-4715,-4826,-5191,-5472,-5500,-5618,-5990,-6264,-6285,-6411,-6790,-7057,-7070,-7203,-7589,-7849,
-        -7855,-7995,-8389,-8641,-8639,-8787,-9190,-9433,-9422,-9580,-9991,-10225,-10205,-10372,-10793,-11017,-10987,-11164,-11596,-11809,-11769,-11957,-12399,-12601,
-        -12549,-12749,-13204,-13393,-13328,-13542,-14010,-14185,-14106,-14334,-14817,-14977,-14882,-15127,-15627,-15769,-15655,-15919,-16439,-16561,-16426,-16712,-17255,-17352,
-        -17193,-17505,-18075,-18143,-17954,-18298,-18901,-18934,-18709,-19092,-19735,-19725,-19453,-19886,-20582,-20514,-20182,-20682,-21448,-21302,-20887,-21480,-22345,-22087,
-        -21550,-22283,-23301,-22863,-22128,-23099,-24384,-23615,-22501,-23966,-25837,-24244,-22097,-25237,-29490,-22050,0,0,21977,29091,24518,21311,23379,24639,
-        22454,20929,21958,22388,20795,19770,20414,20507,19187,18406,18845,18752,17592,16958,17268,17056,16002,15467,15688,15391,14414,13953,14106,13745,
-        12827,12423,12524,12111,11242,10884,10940,10485,9656,9338,9357,8865,8071,7787,7773,7249,6486,6233,6189,5636,4901,4677,4605,4024,
-        3317,3119,3021,2414,1732,1560,1436,805,148,0,-148,-805,-1436,-1560,-1732,-2414,-3021,-3119,-3317,-4024,-4605,-4677,-4901,-5636,
-        -6189,-6233,-6486,-7249,-7773,-7787,-8071,-8865,-9357,-9338,-9656,-10485,-10940,-10884,-11242,-12111,-12524,-12423,-12827,-13745,-14106,-13953,-14414,-15391,
-        -15688,-15467,-16002,-17056,-17268,-16958,-17592,-18752,-18845,-18406,-19187,-20507,-20414,-19770,-20795,-22388,-21958,-20929,-22454,-24639,-23379,-21311,-24518,-29091,
-        -21977,0,0,21829,28287,23081,19751,21647,22225,19434,17810,18641,18364,16190,15094,15512,14871,12998,12173,12359,11503,9819,9170,9197,
-        8191,6645,6129,6032,4906,3473,3069,2865,1634,304,0,-304,-1634,-2865,-3069,-3473,-4906,-6032,-6129,-6645,-8191,-9197,-9170,-9819,
-        -11503,-12359,-12173,-12998,-14871,-15512,-15094,-16190,-18364,-18641,-17810,-19434,-22225,-21647,-19751,-23081,-28287,-21829,0,0,21525,26653,20216,16682,
-        18173,17319,13402,11681,11996,10173,6993,5923,5694,3368,639,0,-639,-3368,-5694,-5923,-6993,-10173,-11996,-11681,-13402,-17319,-18173,-16682,
-        -20216,-26653,-21525,0,0,20886,23285,14523,10759,11180,7146,1405,0,-1405,-7146,-11180,-10759,-14523,-23285,-20886,0,0,19481,16138,
-        3342,0,-3342,-16138,-19481,0,
-      },
-      {
-        0,21341,28552,24446,21409,23490,25042,23242,21826,22907,23662,22428,21491,22205,22640,21664,20956,21479,21741,20912,20340,20745,20898,20166,
-        19683,20008,20086,19421,19003,19270,19292,18678,18308,18530,18510,17935,17603,17790,17736,17193,16891,17050,16969,16452,16175,16310,16205,15710,
-        15454,15569,15445,14968,14731,14829,14687,14227,14005,14088,13932,13486,13278,13347,13178,12744,12549,12606,12425,12003,11819,11865,11673,11262,
-        11088,11124,10923,10521,10356,10383,10173,9779,9623,9642,9424,9038,8890,8901,8675,8297,8156,8160,7928,7556,7421,7419,7180,6815,
-        6686,6678,6433,6073,5950,5937,5687,5332,5214,5196,4942,4591,4476,4455,4198,3850,3737,3715,3456,3108,2996,2974,2718,2366,
-        2247,2236,1992,1619,1473,1510,1338,782,0,-782,-1338,-1510,-1473,-1619,-1992,-2236,-2247,-2366,-2718,-2974,-2996,-3108,-3456,-3715,
-        -3737,-3850,-4198,-4455,-4476,-4591,-4942,-5196,-5214,-5332,-5687,-5937,-5950,-6073,-6433,-6678,-6686,-6815,-7180,-7419,-7421,-7556,-7928,-8160,
-        -8156,-8297,-8675,-8901,-8890,-9038,-9424,-9642,-9623,-9779,-10173,-10383,-10356,-10521,-10923,-11124,-11088,-11262,-11673,-11865,-11819,-12003,-12425,-12606,
-        -12549,-12744,-13178,-13347,-13278,-13486,-13932,-14088,-14005,-14227,-14687,-14829,-14731,-14968,-15445,-15569,-15454,-15710,-16205,-16310,-16175,-16452,-16969,-17050,
-        -16891,-17193,-17736,-17790,-17603,-17935,-18510,-18530,-18308,-18678,-19292,-19270,-19003,-19421,-20086,-20008,-19683,-20166,-20898,-20745,-20340,-20912,-21741,-21479,
-        -20956,-21664,-22640,-22205,-21491,-22428,-23662,-22907,-21826,-23242,-25042,-23490,-21409,-24446,-28552,-21341,0,0,21273,28179,23773,20674,22681,23922,
-        21828,20354,21356,21796,20273,19284,19913,20027,18767,18013,18446,18381,17275,16662,16972,16792,15787,15269,15494,15233,14302,13854,14014,13693,
-        12818,12423,12533,12164,11334,10983,11053,10644,9851,9536,9571,9129,8368,8083,8090,7620,6885,6626,6608,6115,5402,5164,5127,4616,
-        3918,3693,3648,3131,2431,2197,2181,1717,852,0,-852,-1717,-2181,-2197,-2431,-3131,-3648,-3693,-3918,-4616,-5127,-5164,-5402,-6115,
-        -6608,-6626,-6885,-7620,-8090,-8083,-8368,-9129,-9571,-9536,-9851,-10644,-11053,-10983,-11334,-12164,-12533,-12423,-12818,-13693,-14014,-13854,-14302,-15233,
-        -15494,-15269,-15787,-16792,-16972,-16662,-17275,-18381,-18446,-18013,-18767,-20027,-19913,-19284,-20273,-21796,-21356,-20354,-21828,-23922,-22681,-20674,-23773,-28179,
-        -21273,0,0,21135,27427,22429,19213,21061,21666,19001,17434,18254,18036,15965,14903,15328,14762,12977,12173,12379,11612,10002,9361,9423,
-        8519,7032,6506,6464,5465,4060,3607,3517,2494,998,0,-998,-2494,-3517,-3607,-4060,-5465,-6464,-6506,-7032,-8519,-9423,-9361,-10002,
-        -11612,-12379,-12173,-12977,-14762,-15328,-14903,-15965,-18036,-18254,-17434,-19001,-21666,-21061,-19213,-22429,-27427,-21135,0,0,20851,25901,19748,16335,
-        17813,17089,13356,11681,12042,10404,7354,6271,6162,4119,1313,0,-1313,-4119,-6162,-6271,-7354,-10404,-12042,-11681,-13356,-17089,-17813,-16335,
-        -19748,-25901,-20851,0,0,20258,22764,14415,10759,11288,7667,2034,0,-2034,-7667,-11288,-10759,-14415,-22764,-20258,0,0,18960,16138,
-        3863,0,-3863,-16138,-18960,0,
-      },
-      {
-        0,20632,27613,23655,20722,22736,24247,22517,21151,22198,22940,21757,20853,21546,21978,21045,20362,20871,21136,20345,19793,20188,20348,19649,
-        19184,19502,19589,18956,18553,18815,18849,18264,17907,18126,18119,17573,17252,17438,17398,16882,16590,16748,16683,16191,15923,16059,15971,15501,
-        15253,15370,15263,14810,14580,14680,14557,14120,13905,13990,13854,13430,13228,13301,13152,12740,12549,12611,12451,12049,11869,11921,11751,11359,
-        11188,11231,11053,10669,10507,10541,10355,9979,9824,9851,9658,9289,9141,9162,8961,8599,8457,8472,8266,7909,7772,7782,7571,7219,
-        7087,7092,6877,6529,6400,6402,6184,5838,5713,5712,5492,5148,5023,5023,4803,4458,4331,4334,4118,3767,3633,3645,3440,3074,
-        2922,2960,2787,2373,2161,2301,2276,1491,0,-1491,-2276,-2301,-2161,-2373,-2787,-2960,-2922,-3074,-3440,-3645,-3633,-3767,-4118,-4334,
-        -4331,-4458,-4803,-5023,-5023,-5148,-5492,-5712,-5713,-5838,-6184,-6402,-6400,-6529,-6877,-7092,-7087,-7219,-7571,-7782,-7772,-7909,-8266,-8472,
-        -8457,-8599,-8961,-9162,-9141,-9289,-9658,-9851,-9824,-9979,-10355,-10541,-10507,-10669,-11053,-11231,-11188,-11359,-11751,-11921,-11869,-12049,-12451,-12611,
-        -12549,-12740,-13152,-13301,-13228,-13430,-13854,-13990,-13905,-14120,-14557,-14680,-14580,-14810,-15263,-15370,-15253,-15501,-15971,-16059,-15923,-16191,-16683,-16748,
-        -16590,-16882,-17398,-17438,-17252,-17573,-18119,-18126,-17907,-18264,-18849,-18815,-18553,-18956,-19589,-19502,-19184,-19649,-20348,-20188,-19793,-20345,-21136,-20871,
-        -20362,-21045,-21978,-21546,-20853,-21757,-22940,-22198,-21151,-22517,-24247,-22736,-20722,-23655,-27613,-20632,0,0,20568,27266,23028,20036,21983,23205,
-        21201,19780,20755,21203,19751,18797,19413,19547,18348,17621,18048,18010,16958,16366,16675,16528,15573,15072,15299,15075,14190,13755,13922,13640,
-        12808,12423,12543,12217,11426,11082,11165,10802,10045,9733,9786,9394,8664,8379,8407,7991,7284,7019,7028,6595,5902,5651,5650,5209,
-        4519,4268,4275,3848,3129,2834,2926,2630,1556,0,-1556,-2630,-2926,-2834,-3129,-3848,-4275,-4268,-4519,-5209,-5650,-5651,-5902,-6595,
-        -7028,-7019,-7284,-7991,-8407,-8379,-8664,-9394,-9786,-9733,-10045,-10802,-11165,-11082,-11426,-12217,-12543,-12423,-12808,-13640,-13922,-13755,-14190,-15075,
-        -15299,-15072,-15573,-16528,-16675,-16366,-16958,-18010,-18048,-17621,-18348,-19547,-19413,-18797,-19751,-21203,-20755,-19780,-21201,-23205,-21983,-20036,-23028,-27266,
-        -20568,0,0,20440,26567,21777,18675,20474,21108,18569,17057,17867,17708,15739,14712,15145,14654,12956,12173,12400,11721,10186,9552,9648,
-        8847,7419,6883,6897,6023,4646,4145,4169,3353,1692,0,-1692,-3353,-4169,-4145,-4646,-6023,-6897,-6883,-7419,-8847,-9648,-9552,-10186,
-        -11721,-12400,-12173,-12956,-14654,-15145,-14712,-15739,-17708,-17867,-17057,-18569,-21108,-20474,-18675,-21777,-26567,-20440,0,0,20178,25150,19279,15988,
-        17452,16858,13311,11681,12087,10634,7715,6618,6631,4870,1986,0,-1986,-4870,-6631,-6618,-7715,-10634,-12087,-11681,-13311,-16858,-17452,-15988,
-        -19279,-25150,-20178,0,0,19630,22244,14307,10759,11396,8187,2662,0,-2662,-8187,-11396,-10759,-14307,-22244,-19630,0,0,18440,16138,
-        4384,0,-4384,-16138,-18440,0,
-      },
-      {
-        0,19923,26675,22864,20034,21982,23452,21793,20476,21490,22217,21087,20215,20888,21317,20426,19768,20263,20531,19777,19246,19631,19797,19133,
-        18685,18996,19093,18491,18103,18360,18405,17850,17506,17722,17729,17210,16901,17085,17060,16570,16289,16447,16397,15931,15672,15808,15738,15291,
-        15052,15170,15081,14652,14429,14531,14428,14013,13804,13893,13776,13374,13177,13254,13126,12735,12549,12616,12477,12096,11920,11977,11829,11457,
-        11289,11338,11182,10818,10658,10699,10537,10179,10025,10061,9892,9540,9392,9422,9247,8901,8758,8783,8604,8262,8123,8144,7962,7623,
-        7488,7506,7320,6984,6851,6867,6680,6344,6212,6229,6043,5705,5570,5590,5408,5065,4925,4953,4779,4425,4271,4316,4163,3782,
-        3597,3684,3582,3128,2848,3092,3214,2200,0,-2200,-3214,-3092,-2848,-3128,-3582,-3684,-3597,-3782,-4163,-4316,-4271,-4425,-4779,-4953,
-        -4925,-5065,-5408,-5590,-5570,-5705,-6043,-6229,-6212,-6344,-6680,-6867,-6851,-6984,-7320,-7506,-7488,-7623,-7962,-8144,-8123,-8262,-8604,-8783,
-        -8758,-8901,-9247,-9422,-9392,-9540,-9892,-10061,-10025,-10179,-10537,-10699,-10658,-10818,-11182,-11338,-11289,-11457,-11829,-11977,-11920,-12096,-12477,-12616,
-        -12549,-12735,-13126,-13254,-13177,-13374,-13776,-13893,-13804,-14013,-14428,-14531,-14429,-14652,-15081,-15170,-15052,-15291,-15738,-15808,-15672,-15931,-16397,-16447,
-        -16289,-16570,-17060,-17085,-16901,-17210,-17729,-17722,-17506,-17850,-18405,-18360,-18103,-18491,-19093,-18996,-18685,-19133,-19797,-19631,-19246,-19777,-20531,-20263,
-        -19768,-20426,-21317,-20888,-20215,-21087,-22217,-21490,-20476,-21793,-23452,-21982,-20034,-22864,-26675,-19923,0,0,19864,26354,22284,19399,21284,22488,
-        20574,19205,20154,20611,19229,18310,18912,19068,17929,17228,17649,17639,16641,16070,16378,16263,15359,14874,15104,14916,14078,13656,13829,13587,
-        12798,12423,12553,12269,11519,11181,11277,10960,10240,9931,10000,9658,8961,8675,8723,8362,7682,7411,7447,7075,6403,6137,6172,5801,
-        5121,4842,4901,4565,3827,3471,3670,3542,2260,0,-2260,-3542,-3670,-3471,-3827,-4565,-4901,-4842,-5121,-5801,-6172,-6137,-6403,-7075,
-        -7447,-7411,-7682,-8362,-8723,-8675,-8961,-9658,-10000,-9931,-10240,-10960,-11277,-11181,-11519,-12269,-12553,-12423,-12798,-13587,-13829,-13656,-14078,-14916,
-        -15104,-14874,-15359,-16263,-16378,-16070,-16641,-17639,-17649,-17228,-17929,-19068,-18912,-18310,-19229,-20611,-20154,-19205,-20574,-22488,-21284,-19399,-22284,-26354,
-        -19864,0,0,19746,25707,21125,18137,19888,20549,18137,16680,17480,17379,15514,14521,14961,14545,12936,12173,12421,11829,10370,9744,9874,
-        9175,7806,7260,7329,6582,5232,4683,4821,4213,2387,0,-2387,-4213,-4821,-4683,-5232,-6582,-7329,-7260,-7806,-9175,-9874,-9744,-10370,
-        -11829,-12421,-12173,-12936,-14545,-14961,-14521,-15514,-17379,-17480,-16680,-18137,-20549,-19888,-18137,-21125,-25707,-19746,0,0,19504,24399,18811,15641,
-        17091,16628,13266,11681,12132,10865,8075,6965,7099,5621,2660,0,-2660,-5621,-7099,-6965,-8075,-10865,-12132,-11681,-13266,-16628,-17091,-15641,
-        -18811,-24399,-19504,0,0,19001,21723,14199,10759,11504,8708,3291,0,-3291,-8708,-11504,-10759,-14199,-21723,-19001,0,0,17919,16138,
-        4904,0,-4904,-16138,-17919,0,
-      },
-      {
-        0,19214,25737,22073,19347,21228,22657,21069,19800,20782,21495,20416,19577,20229,20655,19807,19175,19655,19926,19210,18699,19074,19247,18617,
-        18186,18490,18596,18026,17653,17905,17962,17437,17106,17318,17338,16848,16550,16732,16722,16259,15988,16145,16111,15671,15421,15558,15504,15082,
-        14851,14970,14900,14494,14278,14383,14298,13906,13704,13795,13698,13318,13127,13208,13100,12730,12549,12620,12503,12142,11970,12033,11907,11554,
-        11390,11445,11312,10966,10808,10858,10718,10378,10226,10270,10125,9790,9643,9682,9533,9203,9059,9095,8942,8615,8475,8507,8352,8027,
-        7888,7920,7764,7439,7301,7332,7177,6850,6711,6745,6593,6262,6117,6158,6013,5673,5519,5572,5441,5084,4909,4987,4885,4491,
-        4272,4409,4377,3882,3536,3883,4153,2909,0,-2909,-4153,-3883,-3536,-3882,-4377,-4409,-4272,-4491,-4885,-4987,-4909,-5084,-5441,-5572,
-        -5519,-5673,-6013,-6158,-6117,-6262,-6593,-6745,-6711,-6850,-7177,-7332,-7301,-7439,-7764,-7920,-7888,-8027,-8352,-8507,-8475,-8615,-8942,-9095,
-        -9059,-9203,-9533,-9682,-9643,-9790,-10125,-10270,-10226,-10378,-10718,-10858,-10808,-10966,-11312,-11445,-11390,-11554,-11907,-12033,-11970,-12142,-12503,-12620,
-        -12549,-12730,-13100,-13208,-13127,-13318,-13698,-13795,-13704,-13906,-14298,-14383,-14278,-14494,-14900,-14970,-14851,-15082,-15504,-15558,-15421,-15671,-16111,-16145,
-        -15988,-16259,-16722,-16732,-16550,-16848,-17338,-17318,-17106,-17437,-17962,-17905,-17653,-18026,-18596,-18490,-18186,-18617,-19247,-19074,-18699,-19210,-19926,-19655,
-        -19175,-19807,-20655,-20229,-19577,-20416,-21495,-20782,-19800,-21069,-22657,-21228,-19347,-22073,-25737,-19214,0,0,19160,25441,21539,18762,20586,21771,
-        19947,18631,19552,20018,18706,17823,18412,18588,17510,16835,17250,17268,16325,15774,16081,15999,15144,14676,14910,14758,13966,13557,13737,13534,
-        12788,12423,12563,12322,11611,11280,11389,11118,10434,10129,10214,9922,9258,8971,9040,8733,8081,7804,7866,7554,6903,6624,6694,6394,
-        5722,5417,5528,5282,4525,4108,4415,4454,2965,0,-2965,-4454,-4415,-4108,-4525,-5282,-5528,-5417,-5722,-6394,-6694,-6624,-6903,-7554,
-        -7866,-7804,-8081,-8733,-9040,-8971,-9258,-9922,-10214,-10129,-10434,-11118,-11389,-11280,-11611,-12322,-12563,-12423,-12788,-13534,-13737,-13557,-13966,-14758,
-        -14910,-14676,-15144,-15999,-16081,-15774,-16325,-17268,-17250,-16835,-17510,-18588,-18412,-17823,-18706,-20018,-19552,-18631,-19947,-21771,-20586,-18762,-21539,-25441,
-        -19160,0,0,19051,24847,20472,17599,19302,19990,17704,16303,17093,17051,15288,14329,14777,14437,12915,12173,12441,11938,10553,9935,10099,
-        9504,8193,7636,7761,7141,5818,5221,5473,5073,3081,0,-3081,-5073,-5473,-5221,-5818,-7141,-7761,-7636,-8193,-9504,-10099,-9935,-10553,
-        -11938,-12441,-12173,-12915,-14437,-14777,-14329,-15288,-17051,-17093,-16303,-17704,-19990,-19302,-17599,-20472,-24847,-19051,0,0,18830,23648,18342,15294,
-        16731,16397,13220,11681,12178,11095,8436,7312,7568,6372,3334,0,-3334,-6372,-7568,-7312,-8436,-11095,-12178,-11681,-13220,-16397,-16731,-15294,
-        -18342,-23648,-18830,0,0,18373,21202,14091,10759,11611,9229,3919,0,-3919,-9229,-11611,-10759,-14091,-21202,-18373,0,0,17398,16138,
-        5425,0,-5425,-16138,-17398,0,
-      },
-      {
-        0,18505,24798,21282,18659,20473,21863,20344,19125,20073,20773,19745,18940,19571,19994,19188,18581,19047,19321,18642,18152,18517,18697,18101,
-        17687,17984,18100,17561,17202,17450,17518,17023,16705,16914,16947,16485,16199,16379,16384,15947,15686,15843,15825,15410,15170,15307,15270,14873,
-        14650,14771,14718,14336,14127,14234,14168,13799,13603,13698,13620,13262,13077,13162,13074,12725,12549,12625,12529,12188,12020,12089,11985,11652,
-        11490,11552,11442,11115,10959,11016,10900,10578,10427,10479,10359,10041,9895,9943,9819,9504,9361,9406,9281,8968,8826,8870,8743,8431,
-        8289,8333,8207,7894,7751,7797,7673,7357,7210,7261,7143,6819,6664,6725,6618,6281,6112,6190,6102,5742,5547,5658,5607,5199,
-        4948,5133,5172,4636,4223,4674,5091,3618,0,-3618,-5091,-4674,-4223,-4636,-5172,-5133,-4948,-5199,-5607,-5658,-5547,-5742,-6102,-6190,
-        -6112,-6281,-6618,-6725,-6664,-6819,-7143,-7261,-7210,-7357,-7673,-7797,-7751,-7894,-8207,-8333,-8289,-8431,-8743,-8870,-8826,-8968,-9281,-9406,
-        -9361,-9504,-9819,-9943,-9895,-10041,-10359,-10479,-10427,-10578,-10900,-11016,-10959,-11115,-11442,-11552,-11490,-11652,-11985,-12089,-12020,-12188,-12529,-12625,
-        -12549,-12725,-13074,-13162,-13077,-13262,-13620,-13698,-13603,-13799,-14168,-14234,-14127,-14336,-14718,-14771,-14650,-14873,-15270,-15307,-15170,-15410,-15825,-15843,
-        -15686,-15947,-16384,-16379,-16199,-16485,-16947,-16914,-16705,-17023,-17518,-17450,-17202,-17561,-18100,-17984,-17687,-18101,-18697,-18517,-18152,-18642,-19321,-19047,
-        -18581,-19188,-19994,-19571,-18940,-19745,-20773,-20073,-19125,-20344,-21863,-20473,-18659,-21282,-24798,-18505,0,0,18456,24529,20795,18125,19888,21054,
-        19320,18056,18951,19426,18184,17336,17912,18108,17090,16443,16852,16897,16008,15478,15785,15735,14930,14479,14715,14600,13854,13458,13644,13482,
-        12778,12423,12573,12375,11704,11379,11501,11277,10629,10327,10429,10186,9554,9266,9357,9104,8480,8197,8285,8034,7403,7111,7216,6986,
-        6323,5991,6155,5999,5224,4745,5159,5367,3669,0,-3669,-5367,-5159,-4745,-5224,-5999,-6155,-5991,-6323,-6986,-7216,-7111,-7403,-8034,
-        -8285,-8197,-8480,-9104,-9357,-9266,-9554,-10186,-10429,-10327,-10629,-11277,-11501,-11379,-11704,-12375,-12573,-12423,-12778,-13482,-13644,-13458,-13854,-14600,
-        -14715,-14479,-14930,-15735,-15785,-15478,-16008,-16897,-16852,-16443,-17090,-18108,-17912,-17336,-18184,-19426,-18951,-18056,-19320,-21054,-19888,-18125,-20795,-24529,
-        -18456,0,0,18357,23988,19820,17060,18716,19432,17272,15926,16706,16723,15062,14138,14594,14328,12895,12173,12462,12046,10737,10126,10325,
-        9832,8580,8013,8194,7699,6405,5759,6126,5933,3775,0,-3775,-5933,-6126,-5759,-6405,-7699,-8194,-8013,-8580,-9832,-10325,-10126,-10737,
-        -12046,-12462,-12173,-12895,-14328,-14594,-14138,-15062,-16723,-16706,-15926,-17272,-19432,-18716,-17060,-19820,-23988,-18357,0,0,18156,22897,17874,14947,
-        16370,16167,13175,11681,12223,11326,8796,7659,8036,7123,4008,0,-4008,-7123,-8036,-7659,-8796,-11326,-12223,-11681,-13175,-16167,-16370,-14947,
-        -17874,-22897,-18156,0,0,17744,20682,13983,10759,11719,9749,4548,0,-4548,-9749,-11719,-10759,-13983,-20682,-17744,0,0,16878,16138,
-        5945,0,-5945,-16138,-16878,0,
-      },
-      {
-        0,17796,23860,20491,17972,19719,21068,19620,18450,19365,20051,19074,18302,18912,19332,18569,17987,18439,18716,18075,17605,17960,18147,17585,
-        17188,17478,17603,17096,16752,16995,17075,16609,16304,16510,16557,16122,15848,16026,16045,15636,15385,15541,15539,15150,14919,15056,15036,14664,
-        14449,14571,14536,14178,13977,14086,14038,13692,13502,13601,13542,13206,13026,13115,13048,12720,12549,12630,12555,12235,12071,12144,12063,11749,
-        11591,11659,11572,11263,11110,11174,11082,10778,10629,10688,10593,10292,10146,10203,10105,9806,9662,9718,9619,9320,9177,9232,9134,8835,
-        8690,8747,8650,8349,8201,8262,8170,7863,7709,7777,7693,7376,7212,7293,7223,6889,6706,6809,6764,6401,6184,6329,6329,5907,
-        5623,5857,5966,5390,4911,5465,6030,4327,0,-4327,-6030,-5465,-4911,-5390,-5966,-5857,-5623,-5907,-6329,-6329,-6184,-6401,-6764,-6809,
-        -6706,-6889,-7223,-7293,-7212,-7376,-7693,-7777,-7709,-7863,-8170,-8262,-8201,-8349,-8650,-8747,-8690,-8835,-9134,-9232,-9177,-9320,-9619,-9718,
-        -9662,-9806,-10105,-10203,-10146,-10292,-10593,-10688,-10629,-10778,-11082,-11174,-11110,-11263,-11572,-11659,-11591,-11749,-12063,-12144,-12071,-12235,-12555,-12630,
-        -12549,-12720,-13048,-13115,-13026,-13206,-13542,-13601,-13502,-13692,-14038,-14086,-13977,-14178,-14536,-14571,-14449,-14664,-15036,-15056,-14919,-15150,-15539,-15541,
-        -15385,-15636,-16045,-16026,-15848,-16122,-16557,-16510,-16304,-16609,-17075,-16995,-16752,-17096,-17603,-17478,-17188,-17585,-18147,-17960,-17605,-18075,-18716,-18439,
-        -17987,-18569,-19332,-18912,-18302,-19074,-20051,-19365,-18450,-19620,-21068,-19719,-17972,-20491,-23860,-17796,0,0,17752,23616,20050,17488,19189,20337,
-        18693,17482,18350,18834,17662,16849,17411,17628,16671,16050,16453,16526,15691,15183,15488,15471,14715,14281,14521,14442,13742,13359,13552,13429,
-        12769,12423,12582,12428,11796,11478,11613,11435,10824,10524,10643,10451,9851,9562,9673,9475,8878,8589,8705,8514,7904,7598,7739,7578,
-        6925,6566,6782,6716,5922,5382,5904,6279,4373,0,-4373,-6279,-5904,-5382,-5922,-6716,-6782,-6566,-6925,-7578,-7739,-7598,-7904,-8514,
-        -8705,-8589,-8878,-9475,-9673,-9562,-9851,-10451,-10643,-10524,-10824,-11435,-11613,-11478,-11796,-12428,-12582,-12423,-12769,-13429,-13552,-13359,-13742,-14442,
-        -14521,-14281,-14715,-15471,-15488,-15183,-15691,-16526,-16453,-16050,-16671,-17628,-17411,-16849,-17662,-18834,-18350,-17482,-18693,-20337,-19189,-17488,-20050,-23616,
-        -17752,0,0,17663,23128,19168,16522,18129,18873,16840,15549,16319,16395,14837,13947,14410,14219,12874,12173,12482,12155,10921,10317,10551,
-        10160,8966,8390,8626,8258,6991,6298,6778,6793,4470,0,-4470,-6793,-6778,-6298,-6991,-8258,-8626,-8390,-8966,-10160,-10551,-10317,-10921,
-        -12155,-12482,-12173,-12874,-14219,-14410,-13947,-14837,-16395,-16319,-15549,-16840,-18873,-18129,-16522,-19168,-23128,-17663,0,0,17483,22146,17405,14600,
-        16010,15936,13130,11681,12268,11556,9157,8006,8504,7875,4681,0,-4681,-7875,-8504,-8006,-9157,-11556,-12268,-11681,-13130,-15936,-16010,-14600,
-        -17405,-22146,-17483,0,0,17116,20161,13876,10759,11827,10270,5176,0,-5176,-10270,-11827,-10759,-13876,-20161,-17116,0,0,16357,16138,
-        6466,0,-6466,-16138,-16357,0,
-      },
-      {
-        0,17087,22921,19701,17285,18965,20273,18896,17775,18657,19329,18403,17664,18254,18671,17950,17393,17831,18111,17507,17058,17403,17597,17068,
-        16689,16972,17107,16631,16302,16540,16632,16195,15903,16106,16166,15760,15496,15673,15707,15324,15084,15239,15253,14889,14667,14805,14802,14455,
-        14248,14371,14354,14020,13826,13937,13908,13585,13402,13503,13464,13150,12976,13069,13022,12716,12549,12635,12581,12281,12121,12200,12141,11846,
-        11691,11766,11702,11412,11261,11332,11264,10977,10830,10898,10827,10543,10397,10463,10391,10108,9963,10029,9957,9673,9528,9595,9524,9239,
-        9091,9161,9094,8804,8651,8727,8666,8369,8208,8293,8243,7933,7759,7860,7828,7497,7300,7428,7425,7059,6822,6999,7051,6616,
-        6298,6582,6761,6144,5598,6255,6968,5035,0,-5035,-6968,-6255,-5598,-6144,-6761,-6582,-6298,-6616,-7051,-6999,-6822,-7059,-7425,-7428,
-        -7300,-7497,-7828,-7860,-7759,-7933,-8243,-8293,-8208,-8369,-8666,-8727,-8651,-8804,-9094,-9161,-9091,-9239,-9524,-9595,-9528,-9673,-9957,-10029,
-        -9963,-10108,-10391,-10463,-10397,-10543,-10827,-10898,-10830,-10977,-11264,-11332,-11261,-11412,-11702,-11766,-11691,-11846,-12141,-12200,-12121,-12281,-12581,-12635,
-        -12549,-12716,-13022,-13069,-12976,-13150,-13464,-13503,-13402,-13585,-13908,-13937,-13826,-14020,-14354,-14371,-14248,-14455,-14802,-14805,-14667,-14889,-15253,-15239,
-        -15084,-15324,-15707,-15673,-15496,-15760,-16166,-16106,-15903,-16195,-16632,-16540,-16302,-16631,-17107,-16972,-16689,-17068,-17597,-17403,-17058,-17507,-18111,-17831,
-        -17393,-17950,-18671,-18254,-17664,-18403,-19329,-18657,-17775,-18896,-20273,-18965,-17285,-19701,-22921,-17087,0,0,17048,22704,19306,16851,18491,19621,
-        18066,16907,17748,18241,17139,16362,16911,17149,16252,15657,16054,16155,15375,14887,15191,15206,14501,14083,14326,14283,13630,13260,13459,13376,
-        12759,12423,12592,12480,11888,11577,11725,11593,11018,10722,10857,10715,10148,9858,9990,9846,9277,8982,9124,8994,8404,8085,8261,8171,
-        7526,7140,7409,7433,6620,6019,6648,7192,5077,0,-5077,-7192,-6648,-6019,-6620,-7433,-7409,-7140,-7526,-8171,-8261,-8085,-8404,-8994,
-        -9124,-8982,-9277,-9846,-9990,-9858,-10148,-10715,-10857,-10722,-11018,-11593,-11725,-11577,-11888,-12480,-12592,-12423,-12759,-13376,-13459,-13260,-13630,-14283,
-        -14326,-14083,-14501,-15206,-15191,-14887,-15375,-16155,-16054,-15657,-16252,-17149,-16911,-16362,-17139,-18241,-17748,-16907,-18066,-19621,-18491,-16851,-19306,-22704,
-        -17048,0,0,16968,22268,18516,15984,17543,18314,16407,15173,15932,16067,14611,13756,14226,14111,12853,12173,12503,12264,11104,10508,10776,
-        10488,9353,8767,9058,8817,7577,6836,7430,7652,5164,0,-5164,-7652,-7430,-6836,-7577,-8817,-9058,-8767,-9353,-10488,-10776,-10508,-11104,
-        -12264,-12503,-12173,-12853,-14111,-14226,-13756,-14611,-16067,-15932,-15173,-16407,-18314,-17543,-15984,-18516,-22268,-16968,0,0,16809,21395,16937,14253,
-        15649,15706,13084,11681,12314,11787,9518,8353,8973,8626,5355,0,-5355,-8626,-8973,-8353,-9518,-11787,-12314,-11681,-13084,-15706,-15649,-14253,
-        -16937,-21395,-16809,0,0,16487,19641,13768,10759,11935,10790,5804,0,-5804,-10790,-11935,-10759,-13768,-19641,-16487,0,0,15837,16138,
-        6987,0,-6987,-16138,-15837,0,
-      },
-      {
-        0,16378,21983,18910,16597,18211,19478,18171,17100,17949,18606,17732,17026,17595,18009,17331,16800,17224,17506,16940,16511,16846,17046,16552,
-        16191,16466,16610,16166,15852,16084,16188,15782,15503,15702,15775,15397,15145,15320,15369,15013,14783,14937,14967,14629,14416,14555,14568,14245,
-        14047,14172,14172,13862,13675,13789,13779,13478,13301,13406,13387,13094,12926,13023,12996,12711,12549,12639,12607,12327,12171,12256,12219,11944,
-        11792,11873,11831,11560,11412,11490,11446,11177,11031,11107,11061,10793,10648,10724,10677,10410,10264,10341,10295,10026,9879,9958,9915,9643,
-        9491,9575,9537,9259,9101,9192,9163,8875,8706,8810,8794,8490,8306,8428,8432,8105,7894,8047,8087,7718,7460,7670,7774,7324,
-        6973,7306,7556,6898,6286,7046,7907,5744,0,-5744,-7907,-7046,-6286,-6898,-7556,-7306,-6973,-7324,-7774,-7670,-7460,-7718,-8087,-8047,
-        -7894,-8105,-8432,-8428,-8306,-8490,-8794,-8810,-8706,-8875,-9163,-9192,-9101,-9259,-9537,-9575,-9491,-9643,-9915,-9958,-9879,-10026,-10295,-10341,
-        -10264,-10410,-10677,-10724,-10648,-10793,-11061,-11107,-11031,-11177,-11446,-11490,-11412,-11560,-11831,-11873,-11792,-11944,-12219,-12256,-12171,-12327,-12607,-12639,
-        -12549,-12711,-12996,-13023,-12926,-13094,-13387,-13406,-13301,-13478,-13779,-13789,-13675,-13862,-14172,-14172,-14047,-14245,-14568,-14555,-14416,-14629,-14967,-14937,
-        -14783,-15013,-15369,-15320,-15145,-15397,-15775,-15702,-15503,-15782,-16188,-16084,-15852,-16166,-16610,-16466,-16191,-16552,-17046,-16846,-16511,-16940,-17506,-17224,
-        -16800,-17331,-18009,-17595,-17026,-17732,-18606,-17949,-17100,-18171,-19478,-18211,-16597,-18910,-21983,-16378,0,0,16343,21791,18561,16214,17793,18904,
-        17439,16333,17147,17649,16617,15875,16410,16669,15833,15265,15656,15784,15058,14591,14895,14942,14287,13885,14131,14125,13517,13161,13367,13324,
-        12749,12423,12602,12533,11981,11676,11837,11751,11213,10920,11072,10979,10445,10154,10307,10218,9676,9375,9543,9473,8905,8572,8783,8763,
-        8127,7715,8036,8149,7319,6657,7393,8104,5781,0,-5781,-8104,-7393,-6657,-7319,-8149,-8036,-7715,-8127,-8763,-8783,-8572,-8905,-9473,
-        -9543,-9375,-9676,-10218,-10307,-10154,-10445,-10979,-11072,-10920,-11213,-11751,-11837,-11676,-11981,-12533,-12602,-12423,-12749,-13324,-13367,-13161,-13517,-14125,
-        -14131,-13885,-14287,-14942,-14895,-14591,-15058,-15784,-15656,-15265,-15833,-16669,-16410,-15875,-16617,-17649,-17147,-16333,-17439,-18904,-17793,-16214,-18561,-21791,
-        -16343,0,0,16274,21408,17864,15446,16957,17756,15975,14796,15545,15739,14386,13565,14043,14002,12833,12173,12524,12372,11288,10699,11002,
-        10816,9740,9144,9490,9375,8163,7374,8082,8512,5859,0,-5859,-8512,-8082,-7374,-8163,-9375,-9490,-9144,-9740,-10816,-11002,-10699,-11288,
-        -12372,-12524,-12173,-12833,-14002,-14043,-13565,-14386,-15739,-15545,-14796,-15975,-17756,-16957,-15446,-17864,-21408,-16274,0,0,16135,20644,16468,13906,
-        15288,15475,13039,11681,12359,12017,9878,8700,9441,9377,6029,0,-6029,-9377,-9441,-8700,-9878,-12017,-12359,-11681,-13039,-15475,-15288,-13906,
-        -16468,-20644,-16135,0,0,15859,19120,13660,10759,12043,11311,6433,0,-6433,-11311,-12043,-10759,-13660,-19120,-15859,0,0,15316,16138,
-        7507,0,-7507,-16138,-15316,0,
-      },
-      {
-        0,15669,21044,18119,15910,17457,18683,17447,16425,17240,17884,17062,16389,16937,17348,16712,16206,16616,16901,16372,15964,16289,16496,16036,
-        15692,15960,16114,15701,15402,15629,15745,15368,15102,15298,15385,15034,14794,14967,15031,14701,14482,14636,14681,14369,14165,14304,14334,14036,
-        13846,13972,13991,13704,13524,13640,13649,13371,13201,13308,13309,13039,12875,12976,12970,12706,12549,12644,12633,12374,12221,12312,12296,12041,
-        11893,11980,11961,11709,11563,11648,11627,11377,11232,11316,11295,11044,10899,10984,10963,10712,10566,10652,10633,10379,10230,10320,10306,10047,
-        9892,9989,9981,9714,9551,9657,9659,9381,9205,9326,9344,9047,8853,8995,9037,8713,8487,8666,8748,8376,8098,8341,8496,8032,
-        7648,8030,8351,7653,6973,7837,8845,6453,0,-6453,-8845,-7837,-6973,-7653,-8351,-8030,-7648,-8032,-8496,-8341,-8098,-8376,-8748,-8666,
-        -8487,-8713,-9037,-8995,-8853,-9047,-9344,-9326,-9205,-9381,-9659,-9657,-9551,-9714,-9981,-9989,-9892,-10047,-10306,-10320,-10230,-10379,-10633,-10652,
-        -10566,-10712,-10963,-10984,-10899,-11044,-11295,-11316,-11232,-11377,-11627,-11648,-11563,-11709,-11961,-11980,-11893,-12041,-12296,-12312,-12221,-12374,-12633,-12644,
-        -12549,-12706,-12970,-12976,-12875,-13039,-13309,-13308,-13201,-13371,-13649,-13640,-13524,-13704,-13991,-13972,-13846,-14036,-14334,-14304,-14165,-14369,-14681,-14636,
-        -14482,-14701,-15031,-14967,-14794,-15034,-15385,-15298,-15102,-15368,-15745,-15629,-15402,-15701,-16114,-15960,-15692,-16036,-16496,-16289,-15964,-16372,-16901,-16616,
-        -16206,-16712,-17348,-16937,-16389,-17062,-17884,-17240,-16425,-17447,-18683,-17457,-15910,-18119,-21044,-15669,0,0,15639,20879,17817,15576,17095,18187,
-        16812,15758,16546,17057,16095,15388,15910,16189,15413,14872,15257,15413,14741,14295,14598,14678,14072,13688,13937,13967,13405,13062,13275,13271,
-        12739,12423,12612,12586,12073,11775,11949,11910,11407,11117,11286,11243,10741,10450,10624,10589,10074,9767,9963,9953,9405,9059,9305,9356,
-        8729,8289,8663,8866,8017,7294,8137,9017,6485,0,-6485,-9017,-8137,-7294,-8017,-8866,-8663,-8289,-8729,-9356,-9305,-9059,-9405,-9953,
-        -9963,-9767,-10074,-10589,-10624,-10450,-10741,-11243,-11286,-11117,-11407,-11910,-11949,-11775,-12073,-12586,-12612,-12423,-12739,-13271,-13275,-13062,-13405,-13967,
-        -13937,-13688,-14072,-14678,-14598,-14295,-14741,-15413,-15257,-14872,-15413,-16189,-15910,-15388,-16095,-17057,-16546,-15758,-16812,-18187,-17095,-15576,-17817,-20879,
-        -15639,0,0,15580,20549,17212,14908,16371,17197,15543,14419,15158,15410,14160,13374,13859,13893,12812,12173,12544,12481,11472,10890,11227,
-        11144,10127,9520,9923,9934,8750,7912,8734,9372,6553,0,-6553,-9372,-8734,-7912,-8750,-9934,-9923,-9520,-10127,-11144,-11227,-10890,-11472,
-        -12481,-12544,-12173,-12812,-13893,-13859,-13374,-14160,-15410,-15158,-14419,-15543,-17197,-16371,-14908,-17212,-20549,-15580,0,0,15461,19892,16000,13559,
-        14928,15245,12994,11681,12404,12248,10239,9047,9910,10128,6703,0,-6703,-10128,-9910,-9047,-10239,-12248,-12404,-11681,-12994,-15245,-14928,-13559,
-        -16000,-19892,-15461,0,0,15231,18599,13552,10759,12151,11832,7061,0,-7061,-11832,-12151,-10759,-13552,-18599,-15231,0,0,14795,16138,
-        8028,0,-8028,-16138,-14795,0,
-      },
-      {
-        0,14960,20106,17328,15222,16703,17889,16722,15750,16532,17162,16391,15751,16278,16686,16093,15612,16008,16296,15805,15417,15732,15946,15520,
-        15193,15454,15617,15237,14952,15174,15301,14954,14701,14894,14994,14672,14443,14614,14692,14390,14180,14334,14395,14108,13914,14053,14101,13827,
-        13645,13772,13809,13545,13373,13492,13519,13264,13100,13211,13231,12983,12825,12930,12944,12701,12549,12649,12659,12420,12272,12368,12374,12139,
-        11993,12087,12091,11858,11714,11806,11809,11576,11433,11525,11528,11295,11151,11244,11249,11014,10867,10964,10972,10732,10581,10683,10696,10451,
-        10293,10402,10424,10169,10001,10122,10156,9887,9704,9842,9894,9604,9400,9563,9642,9321,9081,9285,9410,9035,8735,9012,9218,8740,
-        8323,8755,9146,8407,7660,8628,9783,7162,0,-7162,-9783,-8628,-7660,-8407,-9146,-8755,-8323,-8740,-9218,-9012,-8735,-9035,-9410,-9285,
-        -9081,-9321,-9642,-9563,-9400,-9604,-9894,-9842,-9704,-9887,-10156,-10122,-10001,-10169,-10424,-10402,-10293,-10451,-10696,-10683,-10581,-10732,-10972,-10964,
-        -10867,-11014,-11249,-11244,-11151,-11295,-11528,-11525,-11433,-11576,-11809,-11806,-11714,-11858,-12091,-12087,-11993,-12139,-12374,-12368,-12272,-12420,-12659,-12649,
-        -12549,-12701,-12944,-12930,-12825,-12983,-13231,-13211,-13100,-13264,-13519,-13492,-13373,-13545,-13809,-13772,-13645,-13827,-14101,-14053,-13914,-14108,-14395,-14334,
-        -14180,-14390,-14692,-14614,-14443,-14672,-14994,-14894,-14701,-14954,-15301,-15174,-14952,-15237,-15617,-15454,-15193,-15520,-15946,-15732,-15417,-15805,-16296,-16008,
-        -15612,-16093,-16686,-16278,-15751,-16391,-17162,-16532,-15750,-16722,-17889,-16703,-15222,-17328,-20106,-14960,0,0,14935,19966,17072,14939,16396,17470,
-        16186,15184,15945,16464,15573,14902,15410,15710,14994,14479,14858,15042,14424,13999,14301,14414,13858,13490,13742,13809,13293,12963,13182,13218,
-        12729,12423,12622,12638,12166,11874,12061,12068,11602,11315,11500,11507,11038,10745,10940,10960,10473,10160,10382,10433,9905,9546,9828,9948,
-        9330,8864,9290,9583,8715,7931,8882,9929,7189,0,-7189,-9929,-8882,-7931,-8715,-9583,-9290,-8864,-9330,-9948,-9828,-9546,-9905,-10433,
-        -10382,-10160,-10473,-10960,-10940,-10745,-11038,-11507,-11500,-11315,-11602,-12068,-12061,-11874,-12166,-12638,-12622,-12423,-12729,-13218,-13182,-12963,-13293,-13809,
-        -13742,-13490,-13858,-14414,-14301,-13999,-14424,-15042,-14858,-14479,-14994,-15710,-15410,-14902,-15573,-16464,-15945,-15184,-16186,-17470,-16396,-14939,-17072,-19966,
-        -14935,0,0,14885,19689,16560,14370,15784,16638,15111,14042,14771,15082,13934,13183,13676,13785,12792,12173,12565,12590,11655,11081,11453,
-        11472,10514,9897,10355,10493,9336,8450,9386,10232,7247,0,-7247,-10232,-9386,-8450,-9336,-10493,-10355,-9897,-10514,-11472,-11453,-11081,-11655,
-        -12590,-12565,-12173,-12792,-13785,-13676,-13183,-13934,-15082,-14771,-14042,-15111,-16638,-15784,-14370,-16560,-19689,-14885,0,0,14788,19141,15532,13212,
-        14567,15014,12948,11681,12450,12478,10600,9394,10378,10879,7376,0,-7376,-10879,-10378,-9394,-10600,-12478,-12450,-11681,-12948,-15014,-14567,-13212,
-        -15532,-19141,-14788,0,0,14602,18079,13444,10759,12258,12352,7690,0,-7690,-12352,-12258,-10759,-13444,-18079,-14602,0,0,14275,16138,
-        8548,0,-8548,-16138,-14275,0,
-      },
-      {
-        0,14252,19168,16537,14535,15948,17094,15998,15075,15824,16440,15720,15113,15620,16025,15474,15018,15400,15691,15237,14870,15175,15396,15004,
-        14694,14948,15121,14772,14502,14719,14858,14540,14300,14490,14603,14309,14092,14261,14354,14079,13879,14032,14109,13848,13663,13802,13867,13618,
-        13444,13573,13627,13387,13222,13343,13389,13157,12999,13113,13153,12927,12775,12884,12918,12697,12549,12654,12685,12466,12322,12424,12452,12236,
-        12094,12194,12221,12006,11865,11964,11991,11776,11634,11735,11762,11546,11402,11505,11535,11315,11168,11275,11310,11085,10932,11046,11087,10855,
-        10694,10816,10867,10624,10451,10587,10652,10393,10203,10358,10444,10161,9947,10130,10247,9929,9675,9904,10071,9693,9373,9683,9940,9449,
-        8998,9479,9941,9161,8348,9419,10722,7871,0,-7871,-10722,-9419,-8348,-9161,-9941,-9479,-8998,-9449,-9940,-9683,-9373,-9693,-10071,-9904,
-        -9675,-9929,-10247,-10130,-9947,-10161,-10444,-10358,-10203,-10393,-10652,-10587,-10451,-10624,-10867,-10816,-10694,-10855,-11087,-11046,-10932,-11085,-11310,-11275,
-        -11168,-11315,-11535,-11505,-11402,-11546,-11762,-11735,-11634,-11776,-11991,-11964,-11865,-12006,-12221,-12194,-12094,-12236,-12452,-12424,-12322,-12466,-12685,-12654,
-        -12549,-12697,-12918,-12884,-12775,-12927,-13153,-13113,-12999,-13157,-13389,-13343,-13222,-13387,-13627,-13573,-13444,-13618,-13867,-13802,-13663,-13848,-14109,-14032,
-        -13879,-14079,-14354,-14261,-14092,-14309,-14603,-14490,-14300,-14540,-14858,-14719,-14502,-14772,-15121,-14948,-14694,-15004,-15396,-15175,-14870,-15237,-15691,-15400,
-        -15018,-15474,-16025,-15620,-15113,-15720,-16440,-15824,-15075,-15998,-17094,-15948,-14535,-16537,-19168,-14252,0,0,14231,19054,16327,14302,15698,16753,
-        15559,14609,15343,15872,15050,14415,14909,15230,14575,14087,14460,14670,14108,13704,14005,14150,13644,13292,13548,13650,13181,12864,13090,13165,
-        12720,12423,12631,12691,12258,11973,12173,12226,11797,11513,11715,11772,11335,11041,11257,11331,10872,10553,10801,10912,10406,10033,10350,10540,
-        9931,9438,9917,10300,9413,8568,9627,10842,7894,0,-7894,-10842,-9627,-8568,-9413,-10300,-9917,-9438,-9931,-10540,-10350,-10033,-10406,-10912,
-        -10801,-10553,-10872,-11331,-11257,-11041,-11335,-11772,-11715,-11513,-11797,-12226,-12173,-11973,-12258,-12691,-12631,-12423,-12720,-13165,-13090,-12864,-13181,-13650,
-        -13548,-13292,-13644,-14150,-14005,-13704,-14108,-14670,-14460,-14087,-14575,-15230,-14909,-14415,-15050,-15872,-15343,-14609,-15559,-16753,-15698,-14302,-16327,-19054,
-        -14231,0,0,14191,18829,15908,13832,15198,16080,14678,13665,14384,14754,13709,12992,13492,13676,12771,12173,12585,12698,11839,11272,11679,
-        11801,10901,10274,10787,11051,9922,8988,10038,11091,7942,0,-7942,-11091,-10038,-8988,-9922,-11051,-10787,-10274,-10901,-11801,-11679,-11272,-11839,
-        -12698,-12585,-12173,-12771,-13676,-13492,-12992,-13709,-14754,-14384,-13665,-14678,-16080,-15198,-13832,-15908,-18829,-14191,0,0,14114,18390,15063,12865,
-        14206,14784,12903,11681,12495,12709,10960,9741,10847,11630,8050,0,-8050,-11630,-10847,-9741,-10960,-12709,-12495,-11681,-12903,-14784,-14206,-12865,
-        -15063,-18390,-14114,0,0,13974,17558,13337,10759,12366,12873,8318,0,-8318,-12873,-12366,-10759,-13337,-17558,-13974,0,0,13754,16138,
-        9069,0,-9069,-16138,-13754,0,
-      },
-      {
-        0,13543,18229,15746,13847,15194,16299,15274,14399,15115,15718,15049,14475,14961,15363,14855,14425,14792,15086,14670,14323,14618,14846,14488,
-        14195,14442,14624,14307,14052,14264,14415,14126,13900,14087,14213,13947,13741,13908,14016,13767,13578,13730,13823,13588,13411,13552,13633,13408,
-        13242,13373,13445,13229,13071,13194,13259,13050,12899,13016,13075,12871,12725,12837,12892,12692,12549,12658,12710,12513,12372,12480,12530,12334,
-        12195,12301,12351,12155,12015,12122,12173,11976,11835,11944,11996,11796,11653,11765,11821,11617,11469,11587,11648,11438,11283,11408,11478,11259,
-        11094,11230,11311,11079,10901,11052,11149,10899,10702,10874,10994,10718,10494,10698,10852,10537,10269,10523,10733,10352,10011,10353,10662,10157,
-        9674,10203,10735,9915,9035,10210,11660,8580,0,-8580,-11660,-10210,-9035,-9915,-10735,-10203,-9674,-10157,-10662,-10353,-10011,-10352,-10733,-10523,
-        -10269,-10537,-10852,-10698,-10494,-10718,-10994,-10874,-10702,-10899,-11149,-11052,-10901,-11079,-11311,-11230,-11094,-11259,-11478,-11408,-11283,-11438,-11648,-11587,
-        -11469,-11617,-11821,-11765,-11653,-11796,-11996,-11944,-11835,-11976,-12173,-12122,-12015,-12155,-12351,-12301,-12195,-12334,-12530,-12480,-12372,-12513,-12710,-12658,
-        -12549,-12692,-12892,-12837,-12725,-12871,-13075,-13016,-12899,-13050,-13259,-13194,-13071,-13229,-13445,-13373,-13242,-13408,-13633,-13552,-13411,-13588,-13823,-13730,
-        -13578,-13767,-14016,-13908,-13741,-13947,-14213,-14087,-13900,-14126,-14415,-14264,-14052,-14307,-14624,-14442,-14195,-14488,-14846,-14618,-14323,-14670,-15086,-14792,
-        -14425,-14855,-15363,-14961,-14475,-15049,-15718,-15115,-14399,-15274,-16299,-15194,-13847,-15746,-18229,-13543,0,0,13527,18141,15583,13665,15000,16036,
-        14932,14035,14742,15279,14528,13928,14409,14750,14155,13694,14061,14299,13791,13408,13708,13885,13429,13095,13353,13492,13069,12765,12997,13113,
-        12710,12423,12641,12744,12350,12072,12285,12384,11991,11711,11929,12036,11631,11337,11574,11702,11270,10945,11220,11392,10906,10519,10872,11133,
-        10533,10013,10543,11017,10112,9205,10371,11754,8598,0,-8598,-11754,-10371,-9205,-10112,-11017,-10543,-10013,-10533,-11133,-10872,-10519,-10906,-11392,
-        -11220,-10945,-11270,-11702,-11574,-11337,-11631,-12036,-11929,-11711,-11991,-12384,-12285,-12072,-12350,-12744,-12641,-12423,-12710,-13113,-12997,-12765,-13069,-13492,
-        -13353,-13095,-13429,-13885,-13708,-13408,-13791,-14299,-14061,-13694,-14155,-14750,-14409,-13928,-14528,-15279,-14742,-14035,-14932,-16036,-15000,-13665,-15583,-18141,
-        -13527,0,0,13497,17969,15255,13293,14612,15521,14246,13289,13997,14426,13483,12801,13308,13567,12750,12173,12606,12807,12023,11463,11904,
-        12129,11288,10651,11220,11610,10508,9526,10690,11951,8636,0,-8636,-11951,-10690,-9526,-10508,-11610,-11220,-10651,-11288,-12129,-11904,-11463,-12023,
-        -12807,-12606,-12173,-12750,-13567,-13308,-12801,-13483,-14426,-13997,-13289,-14246,-15521,-14612,-13293,-15255,-17969,-13497,0,0,13440,17639,14595,12518,
-        13846,14553,12858,11681,12540,12939,11321,10088,11315,12381,8724,0,-8724,-12381,-11315,-10088,-11321,-12939,-12540,-11681,-12858,-14553,-13846,-12518,
-        -14595,-17639,-13440,0,0,13345,17038,13229,10759,12474,13393,8946,0,-8946,-13393,-12474,-10759,-13229,-17038,-13345,0,0,13234,16138,
-        9590,0,-9590,-16138,-13234,0,
-      },
-      {
-        0,12834,17291,14955,13160,14440,15504,14549,13724,14407,14996,14378,13838,14303,14702,14236,13831,14184,14482,14102,13776,14061,14295,13971,
-        13696,13935,14128,13842,13602,13809,13971,13713,13499,13683,13822,13584,13390,13555,13678,13456,13277,13428,13537,13327,13160,13301,13399,13199,
-        13041,13173,13263,13071,12921,13046,13130,12943,12798,12918,12997,12815,12674,12791,12866,12687,12549,12663,12736,12559,12423,12536,12608,12431,
-        12295,12408,12481,12303,12166,12281,12355,12175,12036,12153,12230,12047,11904,12026,12107,11919,11770,11898,11986,11791,11634,11771,11868,11663,
-        11495,11644,11754,11534,11351,11517,11645,11405,11201,11390,11544,11276,11041,11265,11457,11144,10862,11142,11394,11010,10649,11024,11385,10865,
-        10349,10928,11530,10669,9723,11001,12599,9289,0,-9289,-12599,-11001,-9723,-10669,-11530,-10928,-10349,-10865,-11385,-11024,-10649,-11010,-11394,-11142,
-        -10862,-11144,-11457,-11265,-11041,-11276,-11544,-11390,-11201,-11405,-11645,-11517,-11351,-11534,-11754,-11644,-11495,-11663,-11868,-11771,-11634,-11791,-11986,-11898,
-        -11770,-11919,-12107,-12026,-11904,-12047,-12230,-12153,-12036,-12175,-12355,-12281,-12166,-12303,-12481,-12408,-12295,-12431,-12608,-12536,-12423,-12559,-12736,-12663,
-        -12549,-12687,-12866,-12791,-12674,-12815,-12997,-12918,-12798,-12943,-13130,-13046,-12921,-13071,-13263,-13173,-13041,-13199,-13399,-13301,-13160,-13327,-13537,-13428,
-        -13277,-13456,-13678,-13555,-13390,-13584,-13822,-13683,-13499,-13713,-13971,-13809,-13602,-13842,-14128,-13935,-13696,-13971,-14295,-14061,-13776,-14102,-14482,-14184,
-        -13831,-14236,-14702,-14303,-13838,-14378,-14996,-14407,-13724,-14549,-15504,-14440,-13160,-14955,-17291,-12834,0,0,12823,17229,14838,13028,14301,15319,
-        14305,13460,14141,14687,14006,13441,13909,14270,13736,13301,13662,13928,13474,13112,13411,13621,13215,12897,13159,13334,12957,12666,12905,13060,
-        12700,12423,12651,12796,12443,12171,12397,12543,12186,11908,12143,12300,11928,11633,11891,12073,11669,11338,11640,11872,11407,11006,11395,11725,
-        11134,10587,11170,11734,10810,9842,11116,12667,9302,0,-9302,-12667,-11116,-9842,-10810,-11734,-11170,-10587,-11134,-11725,-11395,-11006,-11407,-11872,
-        -11640,-11338,-11669,-12073,-11891,-11633,-11928,-12300,-12143,-11908,-12186,-12543,-12397,-12171,-12443,-12796,-12651,-12423,-12700,-13060,-12905,-12666,-12957,-13334,
-        -13159,-12897,-13215,-13621,-13411,-13112,-13474,-13928,-13662,-13301,-13736,-14270,-13909,-13441,-14006,-14687,-14141,-13460,-14305,-15319,-14301,-13028,-14838,-17229,
-        -12823,0,0,12802,17110,14603,12755,14026,14962,13814,12912,13610,14098,13258,12610,13125,13459,12730,12173,12627,12916,12206,11654,12130,
-        12457,11675,11028,11652,12169,11094,10065,11343,12811,9330,0,-9330,-12811,-11343,-10065,-11094,-12169,-11652,-11028,-11675,-12457,-12130,-11654,-12206,
-        -12916,-12627,-12173,-12730,-13459,-13125,-12610,-13258,-14098,-13610,-12912,-13814,-14962,-14026,-12755,-14603,-17110,-12802,0,0,12766,16888,14126,12171,
-        13485,14322,12812,11681,12586,13170,11682,10435,11784,13132,9398,0,-9398,-13132,-11784,-10435,-11682,-13170,-12586,-11681,-12812,-14322,-13485,-12171,
-        -14126,-16888,-12766,0,0,12717,16517,13121,10759,12582,13914,9575,0,-9575,-13914,-12582,-10759,-13121,-16517,-12717,0,0,12713,16138,
-        10110,0,-10110,-16138,-12713,0,
-      },
-      {
-        0,12125,16352,14164,12472,13686,14709,13825,13049,13699,14273,13708,13200,13644,14040,13618,13237,13576,13877,13535,13229,13504,13745,13455,
-        13197,13429,13631,13377,13152,13354,13528,13299,13098,13279,13431,13221,13039,13203,13339,13144,12975,13126,13251,13067,12909,13050,13165,12990,
-        12840,12974,13082,12913,12770,12897,13000,12836,12698,12821,12919,12759,12624,12744,12840,12682,12549,12668,12762,12605,12473,12592,12686,12529,
-        12396,12515,12610,12452,12317,12439,12536,12375,12237,12362,12464,12298,12155,12286,12393,12221,12072,12210,12325,12144,11985,12133,12259,12067,
-        11896,12057,12198,11989,11801,11982,12142,11911,11700,11907,12095,11833,11588,11833,12062,11752,11456,11761,12056,11669,11286,11695,12107,11574,
-        11024,11652,12325,11423,10410,11792,13537,9998,0,-9998,-13537,-11792,-10410,-11423,-12325,-11652,-11024,-11574,-12107,-11695,-11286,-11669,-12056,-11761,
-        -11456,-11752,-12062,-11833,-11588,-11833,-12095,-11907,-11700,-11911,-12142,-11982,-11801,-11989,-12198,-12057,-11896,-12067,-12259,-12133,-11985,-12144,-12325,-12210,
-        -12072,-12221,-12393,-12286,-12155,-12298,-12464,-12362,-12237,-12375,-12536,-12439,-12317,-12452,-12610,-12515,-12396,-12529,-12686,-12592,-12473,-12605,-12762,-12668,
-        -12549,-12682,-12840,-12744,-12624,-12759,-12919,-12821,-12698,-12836,-13000,-12897,-12770,-12913,-13082,-12974,-12840,-12990,-13165,-13050,-12909,-13067,-13251,-13126,
-        -12975,-13144,-13339,-13203,-13039,-13221,-13431,-13279,-13098,-13299,-13528,-13354,-13152,-13377,-13631,-13429,-13197,-13455,-13745,-13504,-13229,-13535,-13877,-13576,
-        -13237,-13618,-14040,-13644,-13200,-13708,-14273,-13699,-13049,-13825,-14709,-13686,-12472,-14164,-16352,-12125,0,0,12119,16317,14094,12391,13603,14602,
-        13678,12886,13539,14095,13484,12954,13408,13791,13317,12909,13264,13557,13157,12816,13115,13357,13001,12699,12964,13176,12845,12567,12813,13007,
-        12690,12423,12661,12849,12535,12270,12509,12701,12380,12106,12358,12564,12225,11929,12207,12444,12068,11731,12059,12352,11907,11493,11917,12317,
-        11735,11162,11797,12451,11508,10479,11860,13579,10006,0,-10006,-13579,-11860,-10479,-11508,-12451,-11797,-11162,-11735,-12317,-11917,-11493,-11907,-12352,
-        -12059,-11731,-12068,-12444,-12207,-11929,-12225,-12564,-12358,-12106,-12380,-12701,-12509,-12270,-12535,-12849,-12661,-12423,-12690,-13007,-12813,-12567,-12845,-13176,
-        -12964,-12699,-13001,-13357,-13115,-12816,-13157,-13557,-13264,-12909,-13317,-13791,-13408,-12954,-13484,-14095,-13539,-12886,-13678,-14602,-13603,-12391,-14094,-16317,
-        -12119,0,0,12108,16250,13951,12217,13439,14404,13381,12535,13223,13770,13032,12419,12941,13350,12709,12173,12647,13024,12390,11845,12355,
-        12785,12062,11405,12084,12727,11681,10603,11995,13671,10025,0,-10025,-13671,-11995,-10603,-11681,-12727,-12084,-11405,-12062,-12785,-12355,-11845,-12390,
-        -13024,-12647,-12173,-12709,-13350,-12941,-12419,-13032,-13770,-13223,-12535,-13381,-14404,-13439,-12217,-13951,-16250,-12108,0,0,12093,16137,13658,11824,
-        13124,14092,12767,11681,12631,13400,12042,10782,12252,13884,10071,0,-10071,-13884,-12252,-10782,-12042,-13400,-12631,-11681,-12767,-14092,-13124,-11824,
-        -13658,-16137,-12093,0,0,12089,15996,13013,10759,12690,14435,10203,0,-10203,-14435,-12690,-10759,-13013,-15996,-12089,0,0,12193,16138,
-        10631,0,-10631,-16138,-12193,0,
-      },
-      {
-        0,11416,15414,13373,11785,12932,13915,13101,12374,12990,13551,13037,12562,12986,13379,12999,12644,12968,13272,12968,12682,12947,13195,12939,
-        12698,12923,13135,12912,12702,12899,13084,12885,12697,12875,13041,12859,12688,12850,13001,12833,12674,12825,12965,12807,12658,12799,12931,12781,
-        12639,12774,12900,12755,12619,12749,12870,12729,12597,12724,12841,12703,12574,12698,12814,12678,12549,12673,12788,12652,12523,12647,12764,12626,
-        12496,12622,12740,12600,12468,12597,12718,12574,12438,12571,12698,12549,12407,12546,12679,12523,12373,12521,12663,12497,12337,12496,12650,12471,
-        12297,12471,12641,12444,12252,12447,12638,12417,12199,12423,12645,12390,12135,12400,12667,12360,12050,12380,12717,12327,11924,12366,12829,12282,
-        11699,12376,13120,12178,11098,12583,14476,10707,0,-10707,-14476,-12583,-11098,-12178,-13120,-12376,-11699,-12282,-12829,-12366,-11924,-12327,-12717,-12380,
-        -12050,-12360,-12667,-12400,-12135,-12390,-12645,-12423,-12199,-12417,-12638,-12447,-12252,-12444,-12641,-12471,-12297,-12471,-12650,-12496,-12337,-12497,-12663,-12521,
-        -12373,-12523,-12679,-12546,-12407,-12549,-12698,-12571,-12438,-12574,-12718,-12597,-12468,-12600,-12740,-12622,-12496,-12626,-12764,-12647,-12523,-12652,-12788,-12673,
-        -12549,-12678,-12814,-12698,-12574,-12703,-12841,-12724,-12597,-12729,-12870,-12749,-12619,-12755,-12900,-12774,-12639,-12781,-12931,-12799,-12658,-12807,-12965,-12825,
-        -12674,-12833,-13001,-12850,-12688,-12859,-13041,-12875,-12697,-12885,-13084,-12899,-12702,-12912,-13135,-12923,-12698,-12939,-13195,-12947,-12682,-12968,-13272,-12968,
-        -12644,-12999,-13379,-12986,-12562,-13037,-13551,-12990,-12374,-13101,-13915,-12932,-11785,-13373,-15414,-11416,0,0,11414,15404,13349,11754,12905,13885,
-        13051,12311,12938,13502,12961,12467,12908,13311,12898,12516,12865,13186,12841,12520,12818,13093,12786,12501,12769,13017,12733,12468,12720,12955,
-        12680,12423,12671,12902,12628,12369,12621,12859,12575,12304,12572,12829,12521,12224,12524,12815,12466,12123,12478,12831,12407,11980,12439,12910,
-        12337,11737,12424,13168,12207,11117,12605,14492,10710,0,-10710,-14492,-12605,-11117,-12207,-13168,-12424,-11737,-12337,-12910,-12439,-11980,-12407,-12831,
-        -12478,-12123,-12466,-12815,-12524,-12224,-12521,-12829,-12572,-12304,-12575,-12859,-12621,-12369,-12628,-12902,-12671,-12423,-12680,-12955,-12720,-12468,-12733,-13017,
-        -12769,-12501,-12786,-13093,-12818,-12520,-12841,-13186,-12865,-12516,-12898,-13311,-12908,-12467,-12961,-13502,-12938,-12311,-13051,-13885,-12905,-11754,-13349,-15404,
-        -11414,0,0,11413,15390,13299,11679,12853,13845,12949,12158,12836,13441,12807,12228,12757,13242,12688,12173,12668,13133,12574,12036,12581,
-        13113,12449,11781,12517,13286,12267,11141,12647,14530,10719,0,-10719,-14530,-12647,-11141,-12267,-13286,-12517,-11781,-12449,-13113,-12581,-12036,-12574,
-        -13133,-12668,-12173,-12688,-13242,-12757,-12228,-12807,-13441,-12836,-12158,-12949,-13845,-12853,-11679,-13299,-15390,-11413,0,0,11419,15386,13189,11476,
-        12764,13861,12722,11681,12676,13631,12403,11129,12721,14635,10745,0,-10745,-14635,-12721,-11129,-12403,-13631,-12676,-11681,-12722,-13861,-12764,-11476,
-        -13189,-15386,-11419,0,0,11460,15476,12905,10759,12797,14955,10832,0,-10832,-14955,-12797,-10759,-12905,-15476,-11460,0,0,11672,16138,
-        11151,0,-11151,-16138,-11672,0,
-      },
-    },
-    { /* FOLD */
-      {
+static const int16_t WTE_LUSH[510] = {   /* SAWSQ's first frame: LUSH's saw */
+    0,22050,29490,25237,22097,24244,25837,23966,22501,23615,24384,23099,22128,22863,23301,22283,21550,22087,22345,21480,20887,21302,21448,20682,
+    20182,20514,20582,19886,19453,19725,19735,19092,18709,18934,18901,18298,17954,18143,18075,17505,17193,17352,17255,16712,16426,16561,16439,15919,
+    15655,15769,15627,15127,14882,14977,14817,14334,14106,14185,14010,13542,13328,13393,13204,12749,12549,12601,12399,11957,11769,11809,11596,11164,
+    10987,11017,10793,10372,10205,10225,9991,9580,9422,9433,9190,8787,8639,8641,8389,7995,7855,7849,7589,7203,7070,7057,6790,6411,
+    6285,6264,5990,5618,5500,5472,5191,4826,4715,4680,4392,4034,3929,3888,3593,3242,3144,3096,2795,2450,2358,2304,1996,1657,
+    1572,1511,1198,865,786,719,399,73,0,-73,-399,-719,-786,-865,-1198,-1511,-1572,-1657,-1996,-2304,-2358,-2450,-2795,-3096,
+    -3144,-3242,-3593,-3888,-3929,-4034,-4392,-4680,-4715,-4826,-5191,-5472,-5500,-5618,-5990,-6264,-6285,-6411,-6790,-7057,-7070,-7203,-7589,-7849,
+    -7855,-7995,-8389,-8641,-8639,-8787,-9190,-9433,-9422,-9580,-9991,-10225,-10205,-10372,-10793,-11017,-10987,-11164,-11596,-11809,-11769,-11957,-12399,-12601,
+    -12549,-12749,-13204,-13393,-13328,-13542,-14010,-14185,-14106,-14334,-14817,-14977,-14882,-15127,-15627,-15769,-15655,-15919,-16439,-16561,-16426,-16712,-17255,-17352,
+    -17193,-17505,-18075,-18143,-17954,-18298,-18901,-18934,-18709,-19092,-19735,-19725,-19453,-19886,-20582,-20514,-20182,-20682,-21448,-21302,-20887,-21480,-22345,-22087,
+    -21550,-22283,-23301,-22863,-22128,-23099,-24384,-23615,-22501,-23966,-25837,-24244,-22097,-25237,-29490,-22050,0,0,21977,29091,24518,21311,23379,24639,
+    22454,20929,21958,22388,20795,19770,20414,20507,19187,18406,18845,18752,17592,16958,17268,17056,16002,15467,15688,15391,14414,13953,14106,13745,
+    12827,12423,12524,12111,11242,10884,10940,10485,9656,9338,9357,8865,8071,7787,7773,7249,6486,6233,6189,5636,4901,4677,4605,4024,
+    3317,3119,3021,2414,1732,1560,1436,805,148,0,-148,-805,-1436,-1560,-1732,-2414,-3021,-3119,-3317,-4024,-4605,-4677,-4901,-5636,
+    -6189,-6233,-6486,-7249,-7773,-7787,-8071,-8865,-9357,-9338,-9656,-10485,-10940,-10884,-11242,-12111,-12524,-12423,-12827,-13745,-14106,-13953,-14414,-15391,
+    -15688,-15467,-16002,-17056,-17268,-16958,-17592,-18752,-18845,-18406,-19187,-20507,-20414,-19770,-20795,-22388,-21958,-20929,-22454,-24639,-23379,-21311,-24518,-29091,
+    -21977,0,0,21829,28287,23081,19751,21647,22225,19434,17810,18641,18364,16190,15094,15512,14871,12998,12173,12359,11503,9819,9170,9197,
+    8191,6645,6129,6032,4906,3473,3069,2865,1634,304,0,-304,-1634,-2865,-3069,-3473,-4906,-6032,-6129,-6645,-8191,-9197,-9170,-9819,
+    -11503,-12359,-12173,-12998,-14871,-15512,-15094,-16190,-18364,-18641,-17810,-19434,-22225,-21647,-19751,-23081,-28287,-21829,0,0,21525,26653,20216,16682,
+    18173,17319,13402,11681,11996,10173,6993,5923,5694,3368,639,0,-639,-3368,-5694,-5923,-6993,-10173,-11996,-11681,-13402,-17319,-18173,-16682,
+    -20216,-26653,-21525,0,0,20886,23285,14523,10759,11180,7146,1405,0,-1405,-7146,-11180,-10759,-14523,-23285,-20886,0,0,19481,16138,
+    3342,0,-3342,-16138,-19481,0,
+};
+static const int16_t WTE_FOLD[16][510] = {   /* FOLD: FOLDS' table */
+    {
         0,493,985,1476,1965,2452,2936,3416,3893,4365,4831,5293,5748,6196,6638,7072,7498,7917,8326,8727,9119,9502,9875,10238,
         10591,10934,11267,11590,11902,12203,12494,12775,13045,13305,13554,13793,14022,14241,14450,14649,14838,15018,15188,15350,15502,15645,15780,15906,
         16023,16133,16235,16329,16415,16493,16565,16629,16686,16736,16779,16815,16845,16868,16884,16894,16897,16894,16884,16868,16845,16815,16779,16736,
@@ -2277,8 +2226,8 @@ static const int16_t WTE[2][16][510] = {
         14838,16023,16686,16897,16686,16023,14838,13045,10591,7498,3893,0,-3893,-7498,-10591,-13045,-14838,-16023,-16686,-16897,-16686,-16023,-14838,-13045,
         -10591,-7498,-3893,0,0,7489,13052,16027,16888,16027,13052,7489,0,-7489,-13052,-16027,-16888,-16027,-13052,-7489,0,0,12497,17673,
         12497,0,-12497,-17673,-12497,0,
-      },
-      {
+    },
+    {
         111,715,1318,1919,2517,3111,3700,4284,4861,5431,5993,6547,7091,7625,8148,8660,9160,9647,10123,10585,11033,11468,11889,12296,
         12688,13066,13430,13779,14114,14434,14740,15032,15310,15575,15826,16063,16288,16501,16701,16889,17066,17232,17386,17531,17666,17791,17907,18014,
         18112,18203,18286,18362,18430,18492,18548,18597,18641,18678,18711,18738,18760,18777,18789,18796,18798,18796,18789,18777,18760,18738,18711,18678,
@@ -2301,8 +2250,8 @@ static const int16_t WTE[2][16][510] = {
         17066,18112,18641,18798,18641,18112,17066,15310,12688,9160,4861,111,-4658,-9008,-12611,-15317,-17153,-18264,-18834,-19006,-18834,-18264,-17153,-15317,
         -12611,-9008,-4658,111,111,9134,15330,18123,18771,18123,15330,9134,111,-8983,-15337,-18274,-18979,-18274,-15337,-8983,111,107,14340,20172,
         14340,107,-14340,-20387,-14340,107,
-      },
-      {
+    },
+    {
         337,1104,1869,2629,3384,4131,4870,5599,6316,7021,7711,8387,9046,9687,10310,10914,11499,12062,12605,13125,13624,14101,14555,14987,
         15396,15783,16147,16490,16811,17110,17389,17648,17888,18108,18310,18494,18662,18814,18951,19073,19182,19278,19363,19437,19501,19556,19602,19641,
         19673,19699,19720,19736,19748,19757,19763,19767,19770,19771,19771,19770,19769,19768,19767,19767,19767,19767,19767,19768,19769,19770,19771,19771,
@@ -2325,8 +2274,8 @@ static const int16_t WTE[2][16][510] = {
         19182,19673,19770,19767,19770,19673,19182,17888,15396,11499,6316,337,-5701,-11047,-15177,-17923,-19451,-20124,-20335,-20371,-20335,-20124,-19451,-17923,
         -15177,-11047,-5701,337,337,11418,17950,19705,19682,19705,17950,11418,337,-10966,-17985,-20156,-20285,-20156,-17985,-10966,337,319,16049,22377,
         16049,319,-16049,-23016,-16049,319,
-      },
-      {
+    },
+    {
         724,1680,2631,3575,4509,5429,6334,7221,8088,8932,9752,10545,11310,12046,12750,13422,14061,14665,15235,15769,16268,16732,17159,17552,
         17910,18233,18524,18781,19007,19202,19369,19507,19618,19705,19768,19809,19830,19832,19817,19786,19741,19685,19617,19541,19457,19367,19273,19175,
         19076,18976,18877,18779,18685,18594,18508,18428,18354,18287,18228,18177,18134,18101,18077,18063,18058,18063,18077,18101,18134,18177,18228,18287,
@@ -2349,8 +2298,8 @@ static const int16_t WTE[2][16][510] = {
         19741,19076,18354,18058,18354,19076,19741,19618,17910,14061,8088,724,-6779,-13128,-17492,-19738,-20329,-20009,-19493,-19265,-19493,-20009,-20329,-19738,
         -17492,-13128,-6779,724,721,13830,19798,19164,17817,19164,19798,13830,721,-12895,-19918,-20100,-19021,-20100,-19918,-12895,721,662,16441,22590,
         16441,662,-16441,-23913,-16441,662,
-      },
-      {
+    },
+    {
         1275,2440,3596,4738,5863,6965,8040,9084,10095,11067,11998,12885,13726,14518,15259,15948,16583,17164,17690,18162,18578,18941,19249,19506,
         19712,19868,19977,20040,20061,20040,19982,19888,19760,19603,19419,19210,18979,18730,18464,18186,17897,17599,17297,16991,16684,16379,16077,15781,
         15492,15213,14944,14687,14444,14216,14004,13809,13633,13475,13336,13218,13121,13045,12990,12958,12947,12958,12990,13045,13121,13218,13336,13475,
@@ -2373,8 +2322,8 @@ static const int16_t WTE[2][16][510] = {
         17896,15493,13633,12946,13633,15493,17896,19760,19712,16583,10094,1275,-7818,-15032,-19108,-20081,-18954,-17045,-15454,-14852,-15454,-17045,-18954,-20081,
         -19108,-15032,-7818,1275,1266,16007,20215,15704,12355,15704,20215,16007,1266,-14444,-20536,-17268,-14245,-17268,-20536,-14444,1266,1105,14890,19952,
         14890,1105,-14890,-22163,-14890,1105,
-      },
-      {
+    },
+    {
         1942,3331,4704,6055,7376,8659,9899,11090,12224,13298,14306,15244,16109,16898,17608,18238,18787,19255,19641,19946,20172,20321,20395,20397,
         20330,20197,20003,19751,19447,19093,18695,18258,17785,17282,16753,16203,15636,15057,14468,13875,13281,12689,12103,11525,10959,10408,9872,9356,
         8861,8388,7939,7516,7120,6752,6414,6105,5827,5580,5366,5183,5033,4917,4833,4783,4766,4783,4833,4917,5033,5183,5366,5580,
@@ -2397,8 +2346,8 @@ static const int16_t WTE[2][16][510] = {
         13280,8862,5827,4764,5827,8862,13280,17784,20332,18788,12222,1942,-8822,-16632,-19702,-18501,-14927,-11023,-8209,-7203,-8209,-11023,-14927,-18501,
         -19702,-16632,-8822,1942,1913,17525,18795,9299,3501,9299,18795,17525,1913,-15328,-19515,-11495,-5888,-11495,-19515,-15328,1913,1553,11237,14339,
         11237,1553,-11237,-17445,-11237,1553,
-      },
-      {
+    },
+    {
         2621,4245,5845,7409,8926,10384,11774,13087,14314,15448,16482,17411,18230,18936,19527,20002,20361,20605,20736,20756,20670,20482,20197,19821,
         19360,18822,18212,17539,16809,16030,15209,14354,13471,12567,11649,10723,9795,8869,7953,7049,6162,5296,4454,3639,2855,2102,1383,700,
         54,-555,-1125,-1656,-2147,-2599,-3011,-3383,-3715,-4008,-4261,-4474,-4649,-4785,-4881,-4939,-4959,-4939,-4881,-4785,-4649,-4474,-4261,-4008,
@@ -2421,8 +2370,8 @@ static const int16_t WTE[2][16][510] = {
         6157,61,-3714,-4967,-3714,61,6157,13465,19367,20365,14306,2620,-9855,-17870,-19075,-14843,-8410,-2573,1223,2515,1223,-2573,-8410,-14843,
         -19075,-17870,-9855,2620,2540,17909,15467,839,-7336,839,15467,17909,2540,-15297,-16853,-3451,5030,-3451,-16853,-15297,2540,1847,5894,6489,
         5894,1847,-5894,-10182,-5894,1847,
-      },
-      {
+    },
+    {
         3173,5044,6877,8654,10360,11979,13495,14897,16172,17311,18305,19147,19833,20361,20729,20938,20990,20890,20643,20257,19738,19097,18342,17486,
         16538,15510,14413,13260,12060,10826,9567,8294,7016,5743,4481,3239,2024,840,-307,-1413,-2475,-3489,-4453,-5367,-6228,-7037,-7794,-8498,
         -9151,-9754,-10308,-10814,-11274,-11689,-12062,-12393,-12685,-12938,-13154,-13335,-13482,-13595,-13675,-13723,-13739,-13723,-13675,-13595,-13482,-13335,-13154,-12938,
@@ -2445,8 +2394,8 @@ static const int16_t WTE[2][16][510] = {
         -2488,-9127,-12680,-13764,-12680,-9127,-2488,6996,16560,21002,16145,3173,-11013,-18732,-17165,-9302,-206,6802,10848,12141,10848,6802,-206,-9302,
         -17165,-18732,-11013,3173,2975,16729,10561,-7933,-17697,-7933,10561,16729,2975,-14172,-12895,5375,16414,5375,-12895,-14172,2975,1808,-166,-2043,
         -166,1808,166,-1574,166,1808,
-      },
-      {
+    },
+    {
         3476,5600,7669,9657,11540,13297,14908,16354,17621,18696,19569,20234,20688,20929,20960,20785,20413,19852,19115,18216,17168,15988,14693,13300,
         11827,10291,8709,7098,5473,3849,2239,657,-888,-2385,-3827,-5205,-6516,-7753,-8916,-10000,-11007,-11935,-12787,-13563,-14267,-14901,-15469,-15974,
         -16421,-16814,-17157,-17454,-17709,-17928,-18113,-18268,-18398,-18504,-18590,-18658,-18711,-18751,-18778,-18794,-18799,-18794,-18778,-18751,-18711,-18658,-18590,-18504,
@@ -2469,8 +2418,8 @@ static const int16_t WTE[2][16][510] = {
         -11045,-16351,-18385,-18872,-18385,-16351,-11045,-946,11889,20448,17542,3473,-12368,-19217,-14047,-2434,8310,14962,18103,19002,18103,14962,8310,-2434,
         -14047,-19217,-12368,3473,3045,13752,4808,-14802,-24649,-14802,4808,13752,3045,-11892,-8267,12941,25478,12941,-8267,-11892,3045,1315,-5592,-9224,
         -5592,1315,5592,6594,5592,1315,
-      },
-      {
+    },
+    {
         3471,5856,8161,10353,12397,14264,15927,17363,18554,19485,20147,20534,20646,20489,20069,19399,18496,17377,16065,14583,12955,11207,9366,7457,
         5505,3536,1570,-369,-2263,-4095,-5849,-7514,-9079,-10536,-11879,-13104,-14211,-15199,-16070,-16827,-17474,-18018,-18465,-18820,-19093,-19291,-19422,-19494,
         -19514,-19492,-19433,-19347,-19238,-19115,-18982,-18846,-18711,-18581,-18461,-18353,-18261,-18188,-18134,-18101,-18090,-18101,-18134,-18188,-18261,-18353,-18461,-18581,
@@ -2493,8 +2442,8 @@ static const int16_t WTE[2][16][510] = {
         -17567,-19338,-18680,-18272,-18680,-19338,-17567,-9230,5663,18590,18349,3463,-13901,-19285,-9910,4918,15435,19634,20612,20766,20612,19634,15435,4918,
         -9910,-19285,-13901,3463,2634,9110,-773,-17740,-25738,-17740,-773,9110,2634,-8574,-3738,17204,29490,17204,-3738,-8574,2634,379,-9022,-13138,
         -9022,379,9022,12380,9022,379,
-      },
-      {
+    },
+    {
         3219,5869,8409,10793,12975,14916,16582,17944,18981,19679,20030,20034,19697,19032,18059,16801,15288,13552,11627,9551,7361,5095,2790,480,
         -1800,-4020,-6154,-8178,-10070,-11816,-13402,-14820,-16064,-17132,-18026,-18748,-19305,-19706,-19959,-20075,-20068,-19949,-19732,-19430,-19055,-18622,-18141,-17626,
         -17086,-16533,-15976,-15423,-14884,-14364,-13870,-13408,-12983,-12599,-12259,-11966,-11724,-11533,-11396,-11314,-11286,-11314,-11396,-11533,-11724,-11966,-12259,-12599,
@@ -2517,8 +2466,8 @@ static const int16_t WTE[2][16][510] = {
         -20270,-16688,-12919,-11693,-12919,-16688,-20270,-16415,-1445,15518,18504,3195,-15445,-18834,-5043,11756,19538,19111,17081,16409,17081,19111,19538,11756,
         -5043,-18834,-15445,3195,1748,3413,-5087,-15665,-20009,-15665,-5087,3413,1748,-4552,-19,16804,26725,16804,-19,-4552,1748,-805,-9528,-12670,
         -9528,-805,9528,14280,9528,-805,
-      },
-      {
+    },
+    {
         2896,5814,8586,11147,13439,15411,17022,18238,19036,19405,19343,18859,17971,16707,15102,13197,11040,8680,6172,3567,919,-1723,-4310,-6799,
         -9151,-11334,-13320,-15088,-16622,-17913,-18956,-19751,-20305,-20627,-20729,-20627,-20338,-19882,-19278,-18547,-17709,-16785,-15794,-14754,-13682,-12594,-11505,-10428,
         -9373,-8351,-7370,-6437,-5559,-4740,-3984,-3295,-2674,-2124,-1646,-1240,-907,-648,-463,-352,-315,-352,-463,-648,-907,-1240,-1646,-2124,
@@ -2541,8 +2490,8 @@ static const int16_t WTE[2][16][510] = {
         -18099,-8564,-2555,-1133,-2555,-8564,-18099,-21046,-8433,11546,18032,2832,-16672,-17706,172,17108,19520,12925,8035,6941,8035,12925,19520,17108,
         172,-17706,-16672,2832,541,-2281,-7257,-9013,-8699,-9013,-7257,-2281,541,-374,2420,11669,17292,11669,2420,-374,541,-1878,-7014,-8041,
         -7014,-1878,7014,11797,7014,-1878,
-      },
-      {
+    },
+    {
         2749,5939,8935,11654,14023,15977,17468,18458,18927,18870,18295,17228,15705,13774,11495,8932,6155,3238,253,-2727,-5637,-8413,-11001,-13355,
         -15437,-17217,-18675,-19801,-20591,-21052,-21194,-21036,-20599,-19910,-18998,-17893,-16626,-15229,-13731,-12161,-10547,-8912,-7280,-5670,-4098,-2579,-1124,257,
         1558,2774,3902,4940,5888,6747,7518,8204,8807,9331,9778,10151,10452,10683,10847,10945,10978,10945,10847,10683,10452,10151,9778,9331,
@@ -2565,8 +2514,8 @@ static const int16_t WTE[2][16][510] = {
         -11219,3049,9005,9495,9005,3049,-11219,-22023,-14123,7181,16999,2598,-17139,-15747,5254,20214,15216,2244,-3993,-4530,-3993,2244,15216,20214,
         5254,-15747,-17139,2598,-699,-6684,-6909,163,4810,163,-6909,-6684,-699,3260,3464,3261,3477,3261,3464,3260,-699,-2421,-2358,-913,
         -2358,-2421,2358,5755,2358,-2421,
-      },
-      {
+    },
+    {
         3000,6462,9674,12530,14936,16817,18116,18797,18843,18264,17086,15358,13141,10516,7569,4396,1095,-2236,-5502,-8617,-11501,-14088,-16324,-18166,
         -19588,-20576,-21127,-21253,-20973,-20317,-19321,-18025,-16474,-14714,-12791,-10751,-8636,-6487,-4340,-2227,-174,1795,3662,5413,7039,8534,9895,11124,
         12222,13194,14048,14791,15432,15978,16441,16827,17147,17409,17619,17785,17913,18007,18072,18109,18122,18109,18072,18007,17913,17785,17619,17409,
@@ -2589,8 +2538,8 @@ static const int16_t WTE[2][16][510] = {
         -1199,14715,17433,15689,17433,14715,-1199,-18980,-17416,3018,15446,2674,-16412,-12904,9616,20666,7567,-10225,-15036,-13615,-15036,-10225,7567,20666,
         9616,-12904,-16412,2674,-1626,-8667,-4354,8736,15956,8736,-4354,-8667,-1626,5651,3342,-5720,-10680,-5720,3342,5651,-1626,-2132,2785,6070,
         2785,-2132,-2785,-1806,-2785,-2132,
-      },
-      {
+    },
+    {
         3733,7468,10885,13850,16251,17998,19029,19312,18845,17656,15800,13357,10427,7125,3576,-89,-3742,-7262,-10536,-13466,-15973,-17994,-19489,-20435,
         -20830,-20687,-20039,-18927,-17404,-15533,-13377,-11004,-8481,-5872,-3236,-628,1906,4324,6594,8692,10600,12306,13806,15100,16194,17097,17821,18381,
         18793,19073,19241,19312,19305,19236,19121,18973,18805,18631,18459,18298,18157,18041,17954,17901,17883,17901,17954,18041,18157,18298,18459,18631,
@@ -2613,8 +2562,8 @@ static const int16_t WTE[2][16][510] = {
         9238,22576,19154,14275,19154,22576,9238,-12525,-17592,-401,13337,3086,-14223,-9327,12596,18489,-1511,-20916,-20999,-16241,-20999,-20916,-1511,18489,
         12596,-9327,-14223,3086,-1961,-7701,-566,13594,20658,13594,-566,-7701,-1961,6292,2497,-12186,-20597,-12186,2497,6292,-1961,-996,6527,10227,
         6527,-996,-6527,-8235,-6527,-996,
-      },
-      {
+    },
+    {
         4827,8834,12441,15486,17833,19380,20064,19863,18797,16923,14337,11160,7539,3636,-383,-4351,-8112,-11524,-14467,-16846,-18593,-19669,-20062,-19789,
         -18887,-17414,-15446,-13066,-10368,-7446,-4394,-1300,1754,4696,7464,10009,12293,14290,15986,17375,18461,19256,19777,20045,20088,19931,19604,19136,
         18555,17889,17162,16398,15619,14843,14087,13366,12693,12077,11528,11052,10656,10343,10118,9982,9936,9982,10118,10343,10656,11052,11528,12077,
@@ -2637,80 +2586,135 @@ static const int16_t WTE[2][16][510] = {
         16947,23741,13027,5127,13027,23741,16947,-4225,-14583,-2710,10569,3643,-10627,-5406,13566,14140,-9602,-26507,-19296,-10481,-19296,-26507,-9602,14140,
         13566,-5406,-10627,3643,-1603,-4175,3076,12906,17079,12906,3076,-4175,-1603,5072,1398,-13803,-22822,-13803,1398,5072,-1603,634,7473,9934,
         7473,634,-7473,-11203,-7473,634,
-      },
-    }
+    },
 };
+#define WTE_LEVEL 0.57f
+#define VE_G_FIFTH (WTE_LEVEL * 0.535f * 0.75f)   /* (5TH+OCT, LUSH, FOLDS: as loud as WAVES had them, measured) */
+#define VE_G_LUSH  0.35f
+#define VE_G_FOLDS (0.94f * 0.6f)
+static inline float e_clamp01(float x) { return x < 0.0f ? 0.0f : (x > 1.0f ? 1.0f : x); }
 
 static const uint16_t WTE_LEVEL_OFF[6] = { 0u, 257u, 386u, 451u, 484u, 501u };
-static const uint8_t VE_TABLE[NUM_VOICES] = { 0, 0, 0, 0, 1, 1, 1, 0 };
 
 static uint32_t g_icon_t;
-/* the shape of a harmonic voice, for its icon (t: 0..1 of a cycle) */
-/* k: the frame in the waterfall, 0 = in front (now) .. 5 = at the back (a moment ago);
- * the built voices change down it as they do in sound */
-static int ve_icon_wave_k(uint32_t v, float t, int k) {
-    float y = 0.0f, w = 6.2831853f * t, u = t - (float)(int)t;
-    float tm = (float)g_icon_t;
-    if (v == VE_LUSH) y = 1.0f - 2.0f * u;
-    else if (v == VE_PWM) {                                     /* a pulse, its width sweeping (each frame a step behind) */
-        float pw = 0.5f - 0.36f * (0.5f + 0.5f * sinf((tm - (float)k * 1.5f) * 0.35f));
-        y = u < pw ? 0.8f : -0.8f;
-    } else if (v == VE_RING) {                                  /* the note times a faster sine: beats that shimmer along */
-        y = sinf(w) * sinf(w * 3.236f + tm * 0.9f + (float)k * 0.6f) * 1.05f;
-    } else if (v == VE_BELL) {                                  /* FM: busy at the strike (back), smooth now (front) */
-        float d = 0.25f + 0.42f * (float)k;
-        y = sinf(w + d * sinf(w * 3.5f));
-    } else if (v == VE_PLUCK) {                                 /* a bright saw at the pick (back), dying to a soft wave (front) */
-        float b = 0.15f + 0.17f * (float)k;                     /* brightness */
-        float s = 0.0f;
-        for (int h = 1; h <= 6; h++) s += sinf(w * (float)h) / (float)h * (h == 1 ? 1.0f : b);
-        y = s * (0.45f + 0.11f * (float)k);
-    } else { y = 0.4f * sinf(w) + 0.7f * sinf(w * 1.5f) + 0.6f * sinf(w * 2.0f); y *= 0.6f; }
-    y = y > 1.0f ? 1.0f : (y < -1.0f ? -1.0f : y);
-    return (int)(29490.0f * y);
-}
-static int ve_icon_wave(uint32_t v, float t) { return ve_icon_wave_k(v, t, 0); }
 
-/* Bank E icons: the voice's own wavetable, drawn as a stack of its frames
- * in perspective (a waterfall), with the frame it's playing lit up and
- * moving as the sound moves through the table */
-static uint32_t g_icon_t = 0u;                  /* WAVES and POCKET icons: a frame every 150 ms while you play */
-static void draw_bank_e_icon(uint32_t v, int is_on, int step, uint16_t card_bg) {
-    (void)step; (void)card_bg;
-    const int sh = is_on ? (int)((g_icon_t * 23u) & 255u) : 0;      /* the waves roll along */
-    const float shf = (float)sh / 256.0f;
-    const uint16_t hi = is_on ? VOICE_COLORS_E[v] : 0x9CF3u;
-    const uint16_t lo = is_on ? (uint16_t)((VOICE_COLORS_E[v] >> 1) & 0x7BEFu) : 0x4A49u;
-    ic_box(3, 2, 36, 36, is_on ? 0x2124u : 0x2945u);
-    int tb = VE_TABLE[v];
-    float pos = (v == VE_GROWL || v == VE_FOLDS) && is_on ? g_e_pos[v] : 0.0f;
-    int cur = (int)(pos * 15.0f + 0.5f);
-    for (int f = 15; f >= 0; f -= 3) {                         /* back to front: frames 15, 12 .. 0 */
-        int k = f / 3;                                         /* 5 .. 0 */
-        int x0 = 6 + k, y0 = 27 - k * 3, w = 25;
-        const int16_t *fr = WTE[tb][f];
-        int py = -100;
-        for (int x = 0; x < w; x++) {
-            int s = (v != VE_GROWL && v != VE_FOLDS) ? ve_icon_wave_k(v, (float)x / (float)w + 0.07f * (float)k + shf, k) : fr[((x * 256) / w + sh) & 255];
-            int yy = y0 - (s * 9) / 32768;
-            if (py > -100) { int a = py < yy ? py : yy, b = py < yy ? yy : py; ic_box(x0 + x, a, 1, b - a + 1, lo); }
-            py = yy;
+/* NES: each voice a little 12 x 12 sprite, drawn 3 to a pixel - a star (MALLET), a cloud (CHOIR), a toadstool (WOW: purple, its cap round the colours while it plays),
+ * a coin (STUTTER), a daisy (DUTY: dancing and round the colours while it plays, blue while quiet), a ghost (REVERSE: a new colour each step while it plays), a duck (RING) and a brick block (XYLO). Off: in
+ * greys. While you play the star and the coin turn, the cloud rains, the daisy dances, the ghost bobs, the duck
+ * flaps and the bricks fall apart. */
+static const char NES_SPR[NUM_VOICES][12][13] = {
+    { ".....UU.....", ".....UU.....", "....UQQU....", "UUUUQQQQUUUU", ".UQQQQQQQQU.", "..UQQQQQQU..",
+      "...UQQQQU...", "..UQQQQQQU..", "..UQU..UQU..", ".UQU....UQU.", ".UU......UU.", "............" },
+    { "............", "............", "....WWW.....", "...WWWWWWW..", ".WWWWWWWWWW.", "WWWWWWWWWWWW",
+      "WWWWWWWWWWWW", ".BBBBBBBBBB.", "............", "............", "............", "............" },
+    { "............", "....RRRR....", "..RRRRRRRR..", ".RRWWRRRWRR.", "RRRWWRRRRRRR", "RRRRRRRWWRRR",
+      "RRRRRRRWWRRR", "....CCCC....", "....CCCC....", "...CCCCCC...", "............", "............" },
+    { "............", "....OOOO....", "...OYYYYO...", "..OYWYYYYO..", "..OYWYOYYO..", "..OYYYOYYO..",
+      "..OYYYOYYO..", "..OYYYOYYO..", "..OYYYYYYO..", "...OYYYYO...", "....OOOO....", "............" },
+    { ".W.W....W.W.", "EEEEE..EEEEE", ".EEEEEEEEEE.", "..EEEEEEEE..", "....EEEE....", ".....EE.....",
+      "..EE.EE.....", "...EEEE.EE..", ".....EEEE...", "..OOOOOOOO..", "...OOOOOO...", "...NNNNNN..." },
+    { "............", "....LLLL....", "...LLLLLL...", "..LLLLLLLL..", "..LKLLLKLL..", "..LKLLLKLL..",
+      "..LLLLLLLL..", "..LLLLLLLL..", "..LLLLLLLL..", "..LL.LL.LL..", "............", "............" },
+    { "............", "............", "...EE.......", "..EKEE......", "YYEEEE......", "....NN..WW..",
+      "...NNNNWWWW.", "..NNNNNNWWW.", "...NNNNNNN..", ".....Y..Y...", "............", "............" },
+    { "KKKKKKKKKKKK", "XXXXXKXXXXXK", "XXXXXKXXXXXK", "KKKKKKKKKKKK", "XXKXXXXXKXXX", "XXKXXXXXKXXX",
+      "KKKKKKKKKKKK", "XXXXXKXXXXXK", "XXXXXKXXXXXK", "KKKKKKKKKKKK", "XXKXXXXXKXXX", "XXKXXXXXKXXX" },
+};
+static const char NES_FLOWER[12][13] = {        /* DUTY: a daisy, no face (12 x 12, 3 to a pixel, as the others); rows 0-7 its head */
+    "....FFFF....", ".FF.FFFF.FF.", ".FFFFYYFFFF.", "..FFYYYYFF..", "FFFFYYYYFFFF", ".FFFFYYFFFF.", ".FF.FFFF.FF.", "....FFFF....", ".....EE.....", ".VVE.EE.EVV.", "..VVEEEEVV..", "....EEEE...." };
+static const char NES_DUCK2[12][13] = {          /* (the duck, its wing up) */
+    "............", "............", "...EE...WW..", "..EKEE.WWW..", "YYEEEE.WW...", "....NNWW....",
+    "...NNNNNN...", "..NNNNNNNN..", "...NNNNNNN..", ".....Y..Y...", "............", "............" };
+static uint16_t nes_col(char c) {
+    switch (c) {
+    case 'K': return 0x18E3u; case 'G': return 0xAD55u; case 'W': return 0xFFFFu; case 'R': return 0xD8A7u;
+    case 'B': return 0x9EDDu; case 'P': return 0x9A1Fu; case 'Y': return 0xFF60u; case 'C': return 0xFF9Au;
+    case 'O': return 0xE4A0u; case 'L': return 0xC5FFu; case 'E': return 0x0640u; case 'N': return 0x9A85u;
+    case 'M': return 0xF81Fu; case 'X': return 0xB283u; case 'Q': return 0xFE6Fu; case 'U': return 0xF40Au;
+    default: return 0u;
+    }
+}
+static uint16_t nes_grey(uint16_t c) {               /* off: the same picture in greys */
+    int r = (c >> 11) & 31, g = (c >> 6) & 31, b = c & 31;
+    int y = (r + g + b) / 3;
+    y = 6 + y * 11 / 31;
+    return (uint16_t)((y << 11) | (y << 6) | y);
+}
+static int g_nes_snd = 0;                          /* NES: a note sounding now (the mushroom goes red) */
+static void draw_bank_n_icon(uint32_t v, int is_on, uint16_t card_bg) {
+    (void)card_bg;
+    const int anim = (is_on && g_nes_snd) ? (int)g_icon_t : 0;   /* (it moves only while it sounds) */
+    if (v == VN_DUTY) {                                            /* the daisy: dances while it plays (its head sways), its
+                                                                      petals and middle round the colours - five, not WOW's six,
+                                                                      so the two never keep step; blue while on and quiet, grey off */
+        static const int8_t SWX[4] = { 0, -1, 0, 1 };
+        static const uint16_t DP[5] = { 0xFEE0u, 0x07DFu, 0xF81Fu, 0xFCA0u, 0x87C0u };   /* yellow cyan magenta orange lime */
+        const int playing = is_on && g_nes_snd;
+        const int hx = playing ? SWX[anim & 3] * 3 : 0;
+        for (int y = 0; y < 12; y++)
+            for (int x = 0; x < 12; x++) {
+                char c = NES_FLOWER[y][x];
+                if (c == '.') continue;
+                uint16_t col = c == 'V' ? 0x6F4Bu : c == 'E' ? 0x0640u : 0u;
+                if (c == 'F') col = playing ? DP[anim % 5] : 0x3BDCu;
+                if (c == 'Y') col = playing ? DP[(anim + 2) % 5] : 0xAEBFu;
+                if (!is_on) { if (c == 'F') col = 0xFB56u; else if (c == 'Y') col = 0xFF60u; col = nes_grey(col); }
+                ic_box(3 + x * 3 + (y < 8 ? hx : 0), 2 + y * 3, 3, 3, col);
+            }
+        return;
+    }
+    int dy = 0, dx = 0;
+    if (v == VN_REVERSE && is_on) dy = (anim & 2) ? -1 : 0;            /* the ghost bobs */
+    for (int y = 0; y < 12; y++) {
+        for (int x = 0; x < 12; x++) {
+            int sx = x;
+            if ((v == VN_STUTTER || v == VN_MALLET) && is_on && (anim & 1)) {   /* the coin and the star turn: squeezed every other step */
+                int ph = v == VN_MALLET ? (anim >> 1) & 1 : 0;
+                int lo = ph ? 4 : 3, hi = ph ? 7 : 8;
+                if (x < lo || x > hi) continue;
+                sx = (x - lo) * 11 / (hi - lo);
+            }
+            char c = (v == VN_RING && is_on && (anim & 1)) ? NES_DUCK2[y][sx] :      /* (the duck flaps) */
+                     NES_SPR[v][y][sx];
+            if (c == '.') continue;
+            if (v == VN_FDS && !(is_on && g_nes_snd)) {    /* the mushroom: purple, red while it sounds */
+                if (c == 'R') c = 'P'; else if (c == 'W') c = 'Y';
+            }
+            uint16_t col = nes_col(c);
+            if (v == VN_FDS && is_on && g_nes_snd && c == 'R') {       /* the mushroom: its cap round the colours while it plays */
+                static const uint16_t MC[6] = { 0xD8A7u, 0x07E8u, 0x9A1Fu, 0xFCA0u, 0x5E7Fu, 0xF81Fu };   /* red green purple orange blue pink */
+                col = MC[anim % 6];
+            }
+            if (v == VN_REVERSE && is_on && g_nes_snd && c == 'L') {   /* the ghost: a new colour each step */
+                static const uint16_t GC[6] = { 0xC5FFu, 0xFB56u, 0x5FFDu, 0x87F0u, 0xFF60u, 0xFCA0u };
+                col = GC[anim % 6];
+            }
+            if (!is_on) col = nes_grey(col);
+            int ox = 0, oy = 0;
+            if (v == VN_XYLO && is_on) {                         /* the bricks fall apart: four pieces, out and down */
+                int st = anim % 5;
+                if (st) { ox = (x < 6 ? -1 : 1) * st * 2; oy = (y < 6 ? 0 : st) + st * st; }
+            }
+            ic_box(3 + dx + x * 3 + ox, 2 + dy + y * 3 + oy, 3, 3, col);
         }
     }
-    {                                                          /* the frame playing, in front and bright */
-        int f = cur;
-        const int16_t *fr = WTE[tb][f];
-        int x0 = 6, y0 = 26, w = 30, py = -100;
-        for (int x = 0; x < w; x++) {
-            int s = (v != VE_GROWL && v != VE_FOLDS) ? ve_icon_wave(v, (float)x / (float)w + shf) : fr[((x * 256) / w + sh) & 255];
-            int yy = y0 - (s * 11) / 32768;
-            if (py > -100) { int a = py < yy ? py : yy, b = py < yy ? yy : py; ic_box(x0 + x, a, 1, b - a + 1, hi); }
-            py = yy;
+    if (v == VN_MALLET && !(is_on && (anim & 1))) {                /* the star's smile (drawn finer; not while it's edge-on) */
+        const uint16_t fc = is_on ? 0x18E3u : 0x2104u;
+        ic_box(17, 14, 2, 3, fc); ic_box(24, 14, 2, 3, fc);                  /* (its eyes) */
+        const uint16_t mc = is_on ? 0xF40Au : nes_grey(0xF40Au);           /* (its mouth: the orange of its outline) */
+        ic_box(19, 20, 5, 1, mc);                                            /* (its mouth: a short straight line) */
+    }
+    if (v == VN_CHOIR && is_on && g_nes_snd && (anim % 7) == 3) {   /* now and then, lightning */
+        const uint16_t yc = 0xFFE0u;
+        ic_box(21, 26, 3, 3, yc); ic_box(20, 29, 3, 2, yc); ic_box(18, 31, 7, 2, yc);
+        ic_box(21, 33, 2, 3, yc); ic_box(20, 36, 2, 3, yc);
+    } else if (v == VN_CHOIR && is_on && g_nes_snd) {               /* the cloud rains */
+        static const int RX[5] = { 2, 4, 6, 8, 10 };
+        for (int k = 0; k < 5; k++) {
+            int ry = 8 + ((anim + k * 3) % 4);
+            ic_box(3 + RX[k] * 3 + 1, 2 + ry * 3, 2, 4, 0x5D9Fu);
         }
     }
-    int bx = 6 + (int)(pos * 29.0f);                          /* where in the table: a marker on a rail */
-    ic_box(6, 34, 30, 1, lo);
-    ic_box(bx, 33, 2, 3, hi);
 }
 
 /* RHYTHM: each beat drawn as its pattern - one row of lamps per drum it
@@ -2959,63 +2963,50 @@ static void draw_bank_p_icon(uint32_t v, int is_on, uint16_t card_bg) {
     uint16_t d = is_on ? 0x7BEFu : 0x4A69u;
     (void)card_bg;
     const int t = is_on ? (int)(g_icon_t & 0xFFFFu) : 0;       /* moves while you play */
-    const uint16_t W = is_on ? 0xFFFFu : c;                   /* the bright one */
-    if (v == PP_VIBRATO) {                    /* a wobbling wave */
-        float py = 0.0f;
-        for (int x = 3; x < 39; x++) {
-            float y = 20.0f + 9.0f * sinf((float)(x + t * 3) * 0.55f) * (0.4f + 0.6f * sinf((float)(x + t) * 0.09f));
-            if (x > 3) ic_line((float)(x - 1), py, (float)x, y, 2.0f, c);
-            py = y;
-        }
-    } else if (v == PP_SWEEPER) {             /* stepping down through the octaves */
-        for (int k = 0; k < 4; k++) ic_box(4 + k * 9, 6 + k * 8, 8, 3, (is_on && (t & 3) == k) ? W : c), ic_box(4 + k * 9, 9 + k * 8, 1, 24 - k * 8, d);
-    } else if (v == PP_ARP || v == PP_FMARP) {  /* notes climbing, then again an octave up */
-        for (int k = 0; k < 4; k++) {
-            ic_box(4 + k * 4, 30 - k * 4, 3, 3, (is_on && (t & 7) == k) ? W : c);
-            ic_box(22 + k * 4, 18 - k * 4, 3, 3, (is_on && (t & 7) == k + 4) ? W : c);
-        }
-        ic_line(4.0f, 35.0f, 38.0f, 35.0f, 1.0f, d);
-        if (v == PP_FMARP) { ic_disc(32, 30, 4, 4, d); ic_disc(32, 30, 2, 2, c); }
-    } else if (v == PP_CASCADE) {             /* notes tumbling through the octaves */
-        for (int k = 0; k < 4; k++)
-            for (int r = 0; r < 4; r++)
-                if (((k + r + t) & 3) == 0 || ((k + r * 2 + t) & 3) == 1) ic_box(5 + k * 9, 6 + r * 8, 5, 4, (r & 1) ? c : d);
-    } else if (v == PP_PLAIN) {               /* a chord, held straight */
-        for (int k = 0; k < 3; k++) { ic_box(6, 9 + k * 9, 30, 5, c); ic_box(6, 14 + k * 9, 30, 1, d); }
-        if (is_on && t) ic_box(6 + (t * 3) % 29, 8, 2, 25, W);                   /* a glint passing over the held chord */
-    } else if (v == PP_GLIDER) {              /* a slide from one note to the next */
-        float py = 32.0f;
+    int k = PK_OF_BTN[v];
+    if (k == PK_FIFTH) {                      /* the note, its fifth and its octave, summed */
+        float py = 20.0f;
         for (int x = 4; x < 38; x++) {
-            float t = (float)(x - 4) / 33.0f;
-            float y = 32.0f - 22.0f * (t * t * (3.0f - 2.0f * t));
+            float ph = (float)(x - 4 + t * 2) * (6.2832f / 34.0f);
+            float y = 20.0f - 6.0f * (0.35f * sinf(ph) + 0.75f * sinf(1.5f * ph) + 0.65f * sinf(2.0f * ph));
             if (x > 4) ic_line((float)(x - 1), py, (float)x, y, 2.0f, c);
             py = y;
         }
-        ic_box(4, 31, 4, 3, d); ic_box(34, 9, 4, 3, d);
-        if (is_on && t) {                                                         /* a note riding the slide */
-            int x = 4 + (t * 3) % 34;
-            float tt = (float)(x - 4) / 33.0f;
-            int y = (int)(32.0f - 22.0f * (tt * tt * (3.0f - 2.0f * tt)));
-            ic_box(x - 1, y - 2, 4, 4, W);
-        }
-    } else {                                  /* the BUTTON: the waveform, or the octave jump */
-        int m = g_pp_mode;
-        if (pp_is_fm(m)) {
-            uint16_t a = g_pp_wave[m] ? c : 0x8410u;
-            float b = (is_on && (t & 1)) ? -3.0f : 0.0f;                         /* jumping */
-            ic_line(21.0f, 32.0f + b, 21.0f, 9.0f + b, 2.0f, a);
-            ic_line(21.0f, 8.0f + b, 13.0f, 17.0f + b, 2.0f, a);
-            ic_line(21.0f, 8.0f + b, 29.0f, 17.0f + b, 2.0f, a);
-        } else {
-            int w = g_pp_wave[m];
-            uint16_t a = PP_COLORS[m];
+    } else if (k == PK_LUSH) {                /* three saws, a little out of step */
+        for (int w = 2; w >= 0; w--) {
             float py = 20.0f;
             for (int x = 4; x < 38; x++) {
-                float ph = (float)((x - 4 + t * 2) % 17) / 17.0f;
-                float y = 20.0f - 10.0f * (w == 1 ? (ph < 0.5f ? 1.0f : -1.0f) : w == 2 ? (ph < 0.5f ? 4.0f * ph - 1.0f : 3.0f - 4.0f * ph) : w == 3 ? (2.0f * ph - 1.0f) : sinf(6.2832f * ph));
-                if (x > 4) ic_line((float)(x - 1), py, (float)x, y, 2.0f, a);
+                float ph = (float)((x - 4 + t * 2 + w * 4 + (w == 2 ? (t / 3) : 0)) % 17) / 17.0f;
+                float y = 20.0f - 9.0f * (2.0f * ph - 1.0f) + (float)(w - 1) * 3.0f;
+                if (x > 4) ic_line((float)(x - 1), py, (float)x, y, w == 0 ? 2.0f : 1.0f, w == 0 ? c : d);   /* (its drop too) */
                 py = y;
             }
+        }
+    } else if (k == PK_FOLDS) {               /* a wave folded back on itself */
+        float py = 20.0f, g = 2.2f + (is_on ? 0.8f * sinf((float)t * 0.4f) : 0.0f);
+        for (int x = 4; x < 38; x++) {
+            float ph = (float)(x - 4 + t) * (6.2832f / 34.0f);
+            float y = 20.0f - 10.0f * sinf(g * sinf(ph));
+            if (x > 4) ic_line((float)(x - 1), py, (float)x, y, 2.0f, c);
+            py = y;
+        }
+    } else if (k == PK_FM) {                  /* a sine, bent by another */
+        float py = 20.0f;
+        for (int x = 4; x < 38; x++) {
+            float ph = (float)(x - 4 + t * 2) / 17.0f;
+            float y = 20.0f - 10.0f * sinf(6.2832f * ph + 1.6f * sinf(12.566f * ph));
+            if (x > 4) ic_line((float)(x - 1), py, (float)x, y, 2.0f, c);
+            py = y;
+        }
+        ic_disc(32, 33, 3, 3, d);
+    } else {                                  /* a waveform */
+        float py = 20.0f;
+        for (int x = 4; x < 38; x++) {
+            float ph = (float)((x - 4 + t * 2) % 17) / 17.0f;
+            float y = 20.0f - 10.0f * (k == PK_SQUARE ? (ph < 0.5f ? 1.0f : -1.0f) : k == PK_TRI ? (ph < 0.5f ? 4.0f * ph - 1.0f : 3.0f - 4.0f * ph) :
+                                       k == PK_SAW ? (2.0f * ph - 1.0f) : sinf(6.2832f * ph));
+            if (x > 4) ic_line((float)(x - 1), py, (float)x, y, 2.0f, c);
+            py = y;
         }
     }
 }
@@ -3336,6 +3327,68 @@ static void draw_bank_c_icon(uint32_t v, int is_on, int step, uint16_t card_bg) 
     #undef ON
 }
 
+/* FARFISA's cards (v373): one rocker tab each, big and plain, on a chrome rail - rocked down when on (its lower face
+ * toward you, lit; its upper in shade), up when off (and paler). Blue for the vibrato's two, black with white numbers for
+ * the footages, ivory for the voices; on each one clear sign: a wave (FAST: a quicker one), the footage, a heart (DOLCE),
+ * an organ pipe (PRINCIPALE), four strings and a bow (STRINGS) */
+static void ff_digit(int x, int y, int d, uint16_t c) {   /* (a 3x5 digit, drawn twice the size) */
+    static const uint16_t G[10] = { 0x7B6F, 0x2C97, 0x73E7, 0x73CF, 0x5BC9, 0x79CF, 0x79EF, 0x7249, 0x7BEF, 0x7BC9 };
+    for (int r = 0; r < 5; r++) for (int k = 0; k < 3; k++) if (G[d] & (1u << (14 - r * 3 - k))) ic_box(x + k * 2, y + r * 2, 2, 2, c);
+}
+static void draw_farfisa_icon(uint32_t v, int is_on, int step, uint16_t card_bg) {
+    /* (v376: the Compact's own tab colours - pale blue for the vibrato, maroon for the footages, and the voices mint,
+     * cream and white) */
+    static const uint16_t TAB[8] = { 0x8945u, 0x8945u, 0x8945u, 0x8945u, 0x9E9Du, 0xBF18u, 0xF738u, 0xF7BDu };   /* (v382 layout) */
+    uint16_t base = TAB[v & 7u];
+    uint16_t ink = (v <= 3u) ? 0xF75Au : 0x2924u;
+    if (!is_on) { base = blend565(base, card_bg, 0.45f); ink = blend565(ink, base, 0.45f); }
+    const uint16_t lit = blend565(base, 0xFFFFu, 0.18f), shade = blend565(base, 0x0000u, 0.28f), edge = blend565(base, 0x0000u, 0.5f);
+    const int x0 = 5, w = 32, y0 = 6, h = 25, mid = is_on ? y0 + 6 : y0 + h - 7;   /* (the face toward you: the big one) */
+    /* the chrome rail it sits in */
+    ic_box(2, y0 + h + 1, 38, 2, is_on ? 0xC618u : blend565(0xC618u, card_bg, 0.5f));
+    ic_box(2, y0 + h + 3, 38, 1, blend565(card_bg, 0x0000u, 0.4f));
+    /* the tab: corners rounded; the face toward you lit, the other shaded */
+    ic_box(x0 + 1, y0, w - 2, h, is_on ? shade : lit);
+    ic_box(x0, y0 + 1, w, h - 2, is_on ? shade : lit);
+    ic_box(x0, mid, w, y0 + h - 1 - mid, is_on ? lit : shade);
+    ic_box(x0 + 1, y0 + h - 1, w - 2, 1, is_on ? lit : shade);
+    ic_box(x0 + 1, mid, w - 2, 1, edge);                         /* (the fold) */
+    ic_box(x0 + 1, y0 + h, w - 2, 1, edge);                      /* (its shadow on the rail) */
+    ic_box(x0 + 2, is_on ? mid + 2 : y0 + 2, w - 4, 1, blend565(is_on ? lit : lit, 0xFFFFu, 0.35f));   /* (a shine) */
+    /* its sign, on the face toward you */
+    const int cy = is_on ? mid + 9 : y0 + 8;
+    if (v == 4u) {                                               /* VIBRATO: a wave (FAST: a quicker one) */
+        float per = g_ff_fast ? 7.0f : 12.0f, sh = is_on ? (float)step * (g_ff_fast ? 1.75f : 3.0f) : 0.0f;
+        for (int x = 0; x < 24; x++) {
+            int y = (int)floorf(3.0f * sinf(6.2832f * ((float)x + sh) / per) + 0.5f);
+            ic_box(x0 + 4 + x, cy + y, 1, 2, ink);
+        }
+    } else if (v <= 3u) {
+        if (v == 0u) { ff_digit(x0 + 7, cy - 5, 1, ink); ff_digit(x0 + 14, cy - 5, 6, ink); ic_box(x0 + 21, cy - 5, 2, 3, ink); }
+        else if (v == 3u) {                                      /* 2 2/3': a big 2, a small 2/3 */
+            static const uint16_t G[10] = { 0x7B6F, 0x2C97, 0x73E7, 0x73CF, 0x5BC9, 0x79CF, 0x79EF, 0x7249, 0x7BEF, 0x7BC9 };
+            ff_digit(x0 + 5, cy - 5, 2, ink);
+            for (int r = 0; r < 5; r++) for (int k = 0; k < 3; k++) {
+                if (G[2] & (1u << (14 - r * 3 - k))) ic_box(x0 + 13 + k, cy - 6 + r, 1, 1, ink);
+                if (G[3] & (1u << (14 - r * 3 - k))) ic_box(x0 + 19 + k, cy + 1 + r, 1, 1, ink);
+            }
+            ic_line((float)(x0 + 14), (float)(cy + 5), (float)(x0 + 20), (float)(cy - 5), 1.0f, ink);
+            ic_box(x0 + 25, cy - 5, 2, 3, ink);
+        }
+        else { ff_digit(x0 + 11, cy - 5, v == 1u ? 8 : 4, ink); ic_box(x0 + 18, cy - 5, 2, 3, ink); }
+    } else if (v == 5u) {                                        /* DOLCE: a heart */
+        static const uint8_t HT[6] = { 0x36, 0x7F, 0x7F, 0x3E, 0x1C, 0x08 };
+        uint16_t hc = is_on ? 0xE8E4u : ink;
+        for (int r = 0; r < 6; r++) for (int k = 0; k < 7; k++) if (HT[r] & (0x40 >> k)) ic_box(x0 + 9 + k * 2, cy - 5 + r * 2, 2, 2, hc);
+    } else if (v == 6u) {                                        /* PRINCIPALE: an organ pipe */
+        ic_box(x0 + 13, cy - 7, 6, 9, ink);                      /* its body */
+        ic_box(x0 + 14, cy - 1, 4, 1, is_on ? lit : blend565(base, 0xFFFFu, 0.18f));   /* its mouth */
+        ic_box(x0 + 13, cy + 2, 6, 1, ink); ic_box(x0 + 14, cy + 3, 4, 2, ink); ic_box(x0 + 15, cy + 5, 2, 2, ink);   /* its foot */
+    } else {                                                     /* STRINGS: four strings, a bow across */
+        for (int k = 0; k < 4; k++) ic_box(x0 + 9 + k * 4, cy - 6, 1, 12, ink);
+        ic_line((float)(x0 + 6), (float)(cy + 3), (float)(x0 + 26), (float)(cy - 3), 1.6f, ink);
+    }
+}
 static void draw_voice_card_icon(uint32_t v, uint32_t x, uint32_t y,
                                  int is_on, int anim_phase) {
     uint16_t card_bg = is_on ? COL_BTN_ON : COL_BTN_OFF;
@@ -3366,12 +3419,31 @@ static void draw_voice_card_icon(uint32_t v, uint32_t x, uint32_t y,
         draw_bank_p_icon(v, is_on, card_bg);
     } else if (g_bank == BANK_RHYTHM) {
         draw_bank_d_icon(v, is_on, card_bg);
-    } else if (g_bank == 4) {
-        draw_bank_e_icon(v, is_on, step, card_bg);
+    } else if (g_bank == BANK_SHAPES) {
+        draw_bank_s_icon(v, is_on, card_bg);
+    } else if (g_bank == BANK_NES) {
+        draw_bank_n_icon(v, is_on, card_bg);
     } else if (g_bank == 2) {
         draw_bank_c_icon(v, is_on, step, card_bg);
     } else if (g_bank) {
         draw_bank_b_icon(v, is_on, step, card_bg);
+    } else if (g_hm && g_org) {                    /* FARFISA: its rocker tabs */
+        draw_farfisa_icon(v, is_on, step, card_bg);
+    } else if (g_hm) {                             /* HAMMOND: the registration's nine drawbars, pulled out (PERC: a strike, falling) */
+        if (v < 7u) {
+            static const uint8_t DBC[9] = { 0, 0, 1, 1, 2, 1, 2, 2, 1 };   /* brown, white, black (as on the organ) */
+            static const uint16_t ON_C[3] = { 0xA2C4u, 0xFFDEu, 0x52AAu }, ON_T[3] = { 0x6180u, 0xBDD7u, 0x0000u };
+            for (int k = 0; k < 9; k++) {
+                int len = 3 + (int)HM_REG[v][k] * 4;   /* (0: just its tab) */
+                uint16_t c = is_on ? ON_C[DBC[k]] : (DBC[k] == 2 ? 0x2945u : muted);
+                uint16_t t = is_on ? ON_T[DBC[k]] : COL_BORDER;
+                FILL_BOX(3 + k * 4, 2, 3, len, c);
+                FILL_BOX(3 + k * 4, 2 + len - 2, 3, 2, t);
+            }
+        } else {
+            uint16_t c = is_on ? 0xFEA0u : muted;
+            for (int k = 0; k < 9; k++) { int h = 30 - k * 3; FILL_BOX(3 + k * 4, 36 - h, 3, h, c); }
+        }
     } else if (v == VOICE_FLUTE) {
         uint16_t m_hi = is_on ? COL_CREAM   : muted;
         uint16_t m_md = is_on ? COL_GOLD    : COL_BORDER;
@@ -3661,12 +3733,114 @@ static void fx_plate(int k, const char *name, const char *val, float pos, uint16
     fm1_lcd_fill_rect(x + 4u, y + 38u, 44u, 3u, blend565(panel, COL_TEXT, 0.15f));
     if (bw) fm1_lcd_fill_rect(x + 4u, y + 38u, bw > 44u ? 44u : bw, 3u, col);
 }
+/* the ARP's window: its pattern drawn (16 steps of a C, E, G held: each step's note a bar, its height the pitch, its
+ * width the GATE; CASCADE's stacked, SWEEPER's stepping down, GLIDE's a line sliding), then its four knobs */
+static void draw_arp_page(void) {
+    static uint32_t p_sig = 0u, p_gen = 0xFFFFFFFFu;
+    int omni = !g_rhythm_ui && g_bank == BANK_OMNI, pocket = !g_rhythm_ui && g_bank == BANK_POCKET;
+    int ok = !g_rhythm_ui && (g_bank == 0 || g_bank == 1 || g_bank == 2 || g_bank == BANK_SHAPES || g_bank == BANK_NES ||
+                              pocket || (omni && !ARP_IS_GLIDE(g_arp_mode)));
+    uint32_t sig = (uint32_t)(g_arp_mode * 7 + g_arp_rate * 101 + g_arp_oct * 1009 + ok * 30011);
+    sig = (sig ^ (uint32_t)(int32_t)(g_arp_gate * 1000.0f)) * 16777619u;
+    sig = (sig ^ (uint32_t)(int32_t)(g_arp_glide * 1000.0f)) * 16777619u;
+    sig = (sig ^ (uint32_t)(int32_t)(g_arp_vib * 1000.0f)) * 16777619u;
+    sig = (sig ^ (uint32_t)g_seq_bpm) * 16777619u;   /* (ALGORITHM: the tempo, shown) */
+    if (sig == p_sig && p_gen == (uint32_t)g_seq_screen_gen) return;
+    p_sig = sig; p_gen = (uint32_t)g_seq_screen_gen;
+    const uint16_t col = COL_GOLD, hi = COL_GOLD_HI;
+    fm1_lcd_fill_rect(8u, 8u, 224u, 224u, COL_STAGE_BG);
+    draw_text_blit(16u, 16u, "ARP", hi, COL_STAGE_BG, 2u);
+    draw_text_blit(64u, 22u, g_arp_mode == ARP_OFF ? "OFF" : ARP_NAMES[g_arp_mode], g_arp_mode == ARP_OFF ? COL_DIM : COL_TEXT, COL_STAGE_BG, 1u);
+    if (!ok) draw_text_blit(omni ? 146u : (pocket ? 128u : 140u), 22u, omni ? "NOT IN OMNI" : (pocket ? "POCKET: ITS GLIDE" : "NOT THIS BANK"),
+                            COL_DIM, COL_STAGE_BG, 1u);
+    {   /* the tempo (ALGORITHM) */
+        char tb[12]; fx_put_int(tb, g_seq_bpm); { char *e = tb; while (*e) e++; e[0] = ' '; e[1] = 'B'; e[2] = 'P'; e[3] = 'M'; e[4] = 0; }
+        draw_text_blit(172u, 38u, tb, COL_TEXT, COL_STAGE_BG, 1u);
+    }
+    /* the pattern, on the cards' dark blue */
+    const int base = 138, top = 52, x0 = 18, dx = 13;
+    const uint16_t pbg = COL_BTN_ON;                  /* (the lit cards' blue) */
+    fm1_lcd_fill_rect(10u, 48u, 220u, 98u, pbg);
+    fm1_lcd_fill_rect(14u, (uint32_t)base, 212u, 1u, COL_DIM);
+    int m = g_arp_mode == ARP_OFF ? g_arp_last : g_arp_mode;
+    uint16_t bc = g_arp_mode == ARP_OFF ? blend565(col, pbg, 0.6f) : col;
+    const int ch[3] = { 0, 4, 7 };
+    int span = g_arp_oct, lo = 0, hiN = 12 * span;   /* (semitones over C) */
+    if (m == ARP_CASCADE) { int nn = g_arp_oct < 1 ? 1 : g_arp_oct; lo = 12 * ((nn - 1) / 2) - 12 * (nn - 1); hiN = 12 * ((nn - 1) / 2) + 7; }
+    if (m == ARP_SWEEP) { lo = -12 * (g_arp_oct - 1); hiN = 7; }
+    int rng = hiN - lo; if (rng < 12) rng = 12;
+    int w = (int)(g_arp_gate * (float)(dx - 2)) + 1;
+    #define ARP_Y(semi) (base - 4 - ((semi) - lo) * (base - top - 8) / rng)
+    if (m == ARP_PGLIDE) {                      /* POLYGLD: a chord held along the bottom, the line gliding over it */
+        for (int c = 0; c < 3; c++) fm1_lcd_fill_rect((uint32_t)x0, (uint32_t)(base - 8 - c * 6), 200u, 2u, COL_LEAF_HI);
+    }
+    if (ARP_IS_GLIDE(m)) {                      /* a line, sliding from note to note */
+        const int mel[5] = { 0, 7, 4, 12, 7 };
+        float g = 0.15f + g_arp_glide * 0.85f;
+        for (int k = 0; k < 4; k++) {
+            int xa = x0 + k * 50, ya = ARP_Y(mel[k]), yb = ARP_Y(mel[k + 1]);
+            int slide = (int)(g * 40.0f);
+            fm1_lcd_fill_rect((uint32_t)xa, (uint32_t)ya, (uint32_t)(50 - slide), 3u, bc);
+            for (int i = 0; i < slide; i++) {
+                int y = ya + (yb - ya) * i / (slide > 0 ? slide : 1);
+                fm1_lcd_fill_rect((uint32_t)(xa + 50 - slide + i), (uint32_t)y, 1u, 3u, bc);
+            }
+        }
+    } else {
+        int pos = -1, dir = 1, prev = -1, cs_l = 3, cs_c2 = 2;
+        uint32_t r = 0x1234567u;
+        (void)dir;
+        for (int st = 0; st < 16; st++) {
+            int x = x0 + st * dx;
+            if (m == ARP_CASCADE) {
+                cs_l = (cs_l + 1) & 3; if (++cs_c2 > 2) cs_c2 = 0;
+                for (int v = 0; v < 3; v++) {
+                    fm1_lcd_fill_rect((uint32_t)x, (uint32_t)ARP_Y(ch[v] + arp_cs_shift(cs_l, cs_c2, v)), (uint32_t)w, 3u, bc);
+                }
+                continue;
+            }
+            if (m == ARP_SWEEP) {
+                int sw = st % g_arp_oct;
+                for (int v = 0; v < 3; v++) fm1_lcd_fill_rect((uint32_t)x, (uint32_t)ARP_Y(ch[v] - 12 * sw), (uint32_t)(dx - 1), 3u, bc);
+                continue;
+            }
+            int semi, len = 3 * g_arp_oct, p;
+            if (m == ARP_UP) { pos = (pos + 1) % len; p = pos; }
+            else if (m == ARP_DOWN) { pos = (pos + 1) % len; p = len - 1 - pos; }
+            else if (m == ARP_UPDOWN) { int cyc = 2 * len - 2; pos = (pos + 1) % (cyc > 0 ? cyc : 1); p = pos < len ? pos : cyc - pos; }
+            else { do { r = r * 1664525u + 1013904223u; p = (int)((r >> 8) % (uint32_t)len); } while (len > 1 && p == prev); prev = p; }
+            semi = ch[p % 3] + 12 * (p / 3);
+            int y = ARP_Y(semi);
+            fm1_lcd_fill_rect((uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)(base - y), blend565(bc, pbg, 0.55f));
+            fm1_lcd_fill_rect((uint32_t)x, (uint32_t)y, (uint32_t)w, 3u, bc);
+        }
+    }
+    #undef ARP_Y
+    /* the knobs */
+    char v[3][8];
+    fx_put_int(v[0], (int)(g_arp_gate * 100.0f + 0.5f)); { char *e = v[0]; while (*e) e++; e[0] = '%'; e[1] = 0; }
+    fx_plate(0, "MODE", g_arp_mode == ARP_OFF ? "OFF" : ARP_NAMES[g_arp_mode], (float)g_arp_mode / (float)(ARP_MODES - 1), col);
+    if (ARP_IS_GLIDE(g_arp_mode)) {               /* GLIDE (and POLYGLD): as POCKET's GLIDER - GLIDE and VIB */
+        float tg = 0.002f + g_arp_glide * g_arp_glide * 0.6f;
+        fx_put_int(v[1], (int)(tg * 1000.0f + 0.5f)); { char *e = v[1]; while (*e) e++; e[0] = 'M'; e[1] = 'S'; e[2] = 0; }
+        fx_plate(1, "GLIDE", v[1], g_arp_glide, col);
+        fx_put_int(v[2], (int)(g_arp_vib * 100.0f + 0.5f)); { char *e = v[2]; while (*e) e++; e[0] = '%'; e[1] = 0; }
+        fx_plate(2, "VIB", v[2], g_arp_vib, col);
+        fx_plate(3, "", "--", 0.0f, COL_DIM);
+    } else {
+    fx_plate(1, "RATE", ARP_RATE_NAMES[g_arp_rate], (float)g_arp_rate / (float)(ARP_RATES - 1), col);
+    fx_plate(2, "GATE", v[0], g_arp_gate, col);
+        v[2][0] = (char)('0' + g_arp_oct); v[2][1] = 0;
+        fx_plate(3, g_arp_mode == ARP_SWEEP ? "SPAN" : "OCT", v[2], (float)(g_arp_oct - 1) / 3.0f, col);
+    }
+    draw_text_blit(16u, 214u, "TAP ARP: ON/OFF   HOME: BACK", COL_LEAF_HI, COL_STAGE_BG, 1u);
+}
 static void draw_fx_page(void) {
     static uint32_t p_sig = 0u, p_gen = 0xFFFFFFFFu;
-    float vals[10] = { g_rev_mix, g_rev_decay, g_rev_tone, (float)g_rev_type, g_dly_mix, g_dly_time, g_dly_feedback, g_dly_tone,
-                      g_tape_drive + 3.0f * g_tape_wow + 9.0f * g_tape_flut + 27.0f * g_tape_hiss, g_warm };
+    float vals[12] = { g_rev_mix, g_rev_decay, g_rev_tone, (float)g_rev_type, g_dly_mix, g_dly_time, g_dly_feedback, g_dly_tone,
+                      g_tape_drive + 3.0f * g_tape_wow + 9.0f * g_tape_flut + 27.0f * g_tape_hiss, g_warm, g_vib + 3.0f * g_vib_rate, (float)(g_cr_b * 10 + g_cr_r) };
     uint32_t sig = (uint32_t)g_view * 2654435761u;
-    for (int i = 0; i < 10; i++) sig = (sig ^ (uint32_t)(int32_t)(vals[i] * 1000.0f)) * 16777619u;
+    for (int i = 0; i < 12; i++) sig = (sig ^ (uint32_t)(int32_t)(vals[i] * 1000.0f)) * 16777619u;
     if (sig == p_sig && p_gen == (uint32_t)g_seq_screen_gen) return;
     p_sig = sig; p_gen = (uint32_t)g_seq_screen_gen;
 
@@ -3764,6 +3938,55 @@ static void draw_fx_page(void) {
         fx_plate(2, "FLUTTER", v[2], g_tape_flut, COL_GOLD);
         fx_plate(3, "HISS", v[3], g_tape_hiss, COL_GOLD);
         draw_text_blit(16u, 214u, "HOLD FX: ON/OFF  FX: WARMTH", COL_LEAF_HI, COL_STAGE_BG, 1u);
+    } else if (g_view == VIEW_FX_CRUSH) {
+        /* CRUSH: a wave, sampled as coarse (RATE) and in as few steps (BITS) as they have it (GLITCH: broken up) */
+        int on = crush_is_on();
+        int bb = on ? g_cr_b : 0, rr = on ? g_cr_r : 0;
+        draw_text_blit(16u, 16u, "CRUSH", 0xD45Fu, COL_STAGE_BG, 2u);
+        draw_text_blit(112u, 22u, on ? "ON: LO-FI" : "OFF", on ? 0xD45Fu : COL_DIM, COL_STAGE_BG, 1u);
+        float hold = (rr ? 44100.0f / (float)CR_RATE[rr] : 1.0f) * 2.2f, q = bb ? 70.0f * exp2f(-((float)CR_BITS[bb] - 4.0f) * 0.45f) : 0.0f;
+        uint32_t r = 777u;
+        float held = 0.0f, cnt = 0.0f;
+        int py = -1;
+        for (int x = 16; x < 224; x++) {
+            if ((cnt -= 1.0f) <= 0.0f) {
+                float y0 = 34.0f * sinf(6.2832f * (float)(x - 16) / 104.0f);
+                held = q > 1.0f ? q * floorf(y0 / q + 0.5f) : y0;
+                r = r * 1664525u + 1013904223u;
+                float j = rr == 8 ? 1.0f : 0.0f;
+                cnt += hold * (1.0f + j * ((float)(r >> 8) / 16777216.0f - 0.5f) * 1.6f);
+            }
+            int y = 96 - (int)held;
+            int ya = py < 0 ? y : (py < y ? py : y), yb = py < 0 ? y : (py < y ? y : py);
+            fm1_lcd_fill_rect((uint32_t)x, (uint32_t)ya, 1u, (uint32_t)(yb - ya + 2), on ? 0xD45Fu : COL_DIM);
+            py = y;
+        }
+        fm1_lcd_fill_rect(10u, base_y, 220u, 1u, COL_DIM);
+        if (g_cr_b) fx_put_int(v[0], CR_BITS[g_cr_b]); else { v[0][0] = 'O'; v[0][1] = 'F'; v[0][2] = 'F'; v[0][3] = 0; }
+        fx_plate(0, "BITS", v[0], (float)g_cr_b / 8.0f, 0x9A1Bu);
+        fx_plate(1, "RATE", CR_RNAME[g_cr_r], (float)g_cr_r / 8.0f, 0x9A1Bu);
+        draw_text_blit(16u, 214u, "HOLD FX: ON/OFF  FX: BACK", 0xD45Fu, COL_STAGE_BG, 1u);
+    } else if (g_view == VIEW_FX_VIB) {
+        /* VIBRATO: a note's line wavering - DEPTH its swing, RATE how many waves */
+        int on = vib_is_on();
+        float d = on ? g_vib : 0.0f, hz = vib_hz();
+        draw_text_blit(16u, 16u, "VIBRATO", COL_LEAF_HI, COL_STAGE_BG, 2u);
+        draw_text_blit(112u, 22u, on ? "ON: EVERY BANK" : "OFF", on ? COL_LEAF_HI : COL_DIM, COL_STAGE_BG, 1u);
+        int py = -1;
+        for (int x = 16; x < 224; x++) {
+            float t = (float)(x - 16) / 208.0f;
+            int y = 96 - (int)(d * d * 34.0f * sinf(6.2832f * t * hz * 0.6f));
+            int a = py < 0 ? y : (py < y ? py : y), b = py < 0 ? y : (py < y ? y : py);
+            fm1_lcd_fill_rect((uint32_t)x, (uint32_t)a, 1u, (uint32_t)(b - a + 2), on ? COL_LEAF_HI : COL_DIM);
+            py = y;
+        }
+        fm1_lcd_fill_rect(10u, base_y, 220u, 1u, COL_DIM);
+        fx_put_int(v[0], (int)(g_vib * 100.0f + 0.5f));
+        { int t10 = (int)(hz * 10.0f + 0.5f); v[1][0] = (char)('0' + t10 / 10); v[1][1] = '.'; v[1][2] = (char)('0' + t10 % 10);
+          v[1][3] = 'H'; v[1][4] = 'Z'; v[1][5] = 0; }
+        fx_plate(0, "DEPTH", v[0], g_vib, COL_LEAF_MD);
+        fx_plate(1, "RATE", v[1], g_vib_rate, COL_LEAF_MD);
+        draw_text_blit(16u, 214u, "HOLD FX: ON/OFF  FX: BACK", COL_LEAF_HI, COL_STAGE_BG, 1u);
     } else {
         /* WARMTH: a little combo amp, its pilot light lit when it's on, and under it a wave
          * going through it (rounder, and a little lopsided, as AMOUNT goes up) */
@@ -3971,7 +4194,7 @@ static void draw_scope_trace(void) {
     uint32_t trig = start;
     for (uint32_t k = 0u; k < 700u; k++) {
         uint32_t i = start - k;
-        if (g_scope_buf[(i - 1u) & mask] <= 0.0f && g_scope_buf[i & mask] > 0.0f) {
+        if (g_scope_buf[(i - 1u) & mask] <= 0 && g_scope_buf[i & mask] > 0) {
             trig = i;
             break;
         }
@@ -3980,7 +4203,7 @@ static void draw_scope_trace(void) {
     /* Auto-scale so quiet and loud patches both fill the screen */
     float peak = 0.0f;
     for (uint32_t x = 0u; x < SCOPE_W; x++) {
-        float a = fabsf(g_scope_buf[(trig + x * SCOPE_STRIDE) & mask]);
+        float a = fabsf((float)g_scope_buf[(trig + x * SCOPE_STRIDE) & mask] * (1.0f / 16384.0f));
         if (a > peak) peak = a;
     }
     if (peak < 0.02f) peak = 0.02f;
@@ -3988,7 +4211,7 @@ static void draw_scope_trace(void) {
     float mid = (float)(SCOPE_H / 2u);
 
     for (uint32_t x = 0u; x < SCOPE_W; x++) {
-        float v = g_scope_buf[(trig + x * SCOPE_STRIDE) & mask];
+        float v = (float)g_scope_buf[(trig + x * SCOPE_STRIDE) & mask] * (1.0f / 16384.0f);
         int y = (int)(mid - v * gain);
         if (y < 1) y = 1;
         if (y > (int)SCOPE_H - 2) y = (int)SCOPE_H - 2;
@@ -4024,10 +4247,12 @@ static void draw_scope_trace(void) {
 }
 
 /* ---- the sequencer screen ---- */
-/* up to 16 steps: two rows of big cells; 17..32: four rows of short ones */
+/* up to 16 steps: two rows of big cells; 17..32: four rows of short ones;
+ * 33..64: the same, a page of 32 at a time (the one playing / being recorded) */
 #define SEQ_BIG   (g_seq_len <= 16)
 #define SEQ_CX(i) (14u + (uint32_t)((i) & 7) * 27u)
-#define SEQ_CY(i) (SEQ_BIG ? 78u + (uint32_t)((i) >> 3) * 44u : 76u + (uint32_t)((i) >> 3) * 29u)
+#define SEQ_CY(i) (SEQ_BIG ? 78u + (uint32_t)(((i) & 31) >> 3) * 44u : 76u + (uint32_t)(((i) & 31) >> 3) * 29u)
+static int g_seq_page = 0;                 /* the first step on screen: 0 or 32 */
 #define SEQ_CW 24u
 #define SEQ_CH (SEQ_BIG ? 38u : 26u)
 #define SEQ_SHOWN (SEQ_BIG ? 16 : 32)
@@ -4043,7 +4268,15 @@ static void seq_draw_pat(int pat, int next) {
     fm1_lcd_fill_rect(14u, 32u, 120u, 9u, COL_STAGE_BG);
     draw_text_blit(16u, 33u, t, next >= 0 ? COL_GOLD_HI : COL_BUBBLE_HI, COL_STAGE_BG, 1u);
 }
+/* the METRONOME's label, right of the pattern's: GLO turns it on or off */
+static void met_draw_label(int *was, int gen, int *was_gen) {
+    if (*was == g_met_on && *was_gen == gen) return;
+    *was = g_met_on; *was_gen = gen;
+    fm1_lcd_fill_rect(158u, 32u, 72u, 9u, COL_STAGE_BG);
+    draw_text_blit(160u, 33u, g_met_on ? "GLO:MET ON" : "GLO:MET OFF", g_met_on ? COL_LEAF_HI : COL_DIM, COL_STAGE_BG, 1u);
+}
 static void seq_draw_cell(int i, int playing, int cursor) {
+    if (i < g_seq_page || i >= g_seq_page + 32) return;   /* (not on this page) */
     uint32_t x = SEQ_CX(i), y = SEQ_CY(i);
     int used = (i < g_seq_len);
     uint16_t edge = playing ? COL_GOLD_HI : (cursor ? COL_APPLE_MD : (used ? COL_BORDER : COL_STAGE_BG));
@@ -4156,7 +4389,7 @@ static void render_screen(void) {
 
     if (g_view == VIEW_SPLASH) {
         uint32_t elapsed = g_tick_ms - g_splash_start_ms;
-        if (elapsed >= SPLASH_DURATION_MS) {
+        if (elapsed >= SPLASH_INTRO_MS) {
             g_view = VIEW_HOME;
             g_need_full_clear = 1;
             render_screen();
@@ -4167,11 +4400,12 @@ static void render_screen(void) {
             g_splash_bg_drawn = 1;
         }
         /* Update at ~12.5 Hz (every 80ms) so SPI LCD transfers stay crisp & tear-free */
-        uint32_t total_steps = SPLASH_DURATION_MS / 80u;
+        uint32_t total_steps = SPLASH_INTRO_MS / 80u;
         uint32_t splash_step = elapsed / 80u;
         if (g_prev_anim_phase != (int)splash_step) {
             g_prev_anim_phase = (int)splash_step;
             draw_splash_dynamic(splash_step, splash_step, total_steps);
+            draw_shooting_star(splash_step);
         }
         return;
     }
@@ -4262,19 +4496,19 @@ static void render_screen(void) {
 
             fm1_lcd_fill_rect(0u, 0u, 240u, 18u, COL_STAGE_BG);
             draw_retro_star(4u, 6u, pulse ? 0xFA8Au : (sounding ? COL_GOLD_HI : COL_GOLD), COL_STAGE_BG);   /* red on each beat of a running rhythm */
-            draw_text_blit(13u, 5u, g_bank == BANK_OMNI ? "OMNI" : g_bank == BANK_POCKET ? "POCKET" : g_bank == BANK_RHYTHM ? "RHYTHM" : g_bank == 4 ? "WAVES" : (g_bank == 2 ? "BANK C" : (g_bank ? "BANK B" : "LOWREY")),
-                           g_bank == BANK_OMNI ? 0xB71Fu : g_bank == BANK_POCKET ? 0xFD20u : g_bank == BANK_RHYTHM ? 0xFA8Au : g_bank == 4 ? 0xFD20u : (g_bank == 2 ? COL_APPLE_HI : (g_bank ? COL_BUBBLE_HI : COL_GOLD_HI)), COL_STAGE_BG, 1u);
+            draw_text_blit(13u, 5u, g_bank == BANK_OMNI ? "OMNI" : g_bank == BANK_POCKET ? "POCKET" : g_bank == BANK_RHYTHM ? "RHYTHM" : g_bank == BANK_SHAPES ? "SHAPES" : g_bank == BANK_NES ? "XYLO PH" : (g_bank == 2 ? "GLITCH" : (g_bank ? "THRIFT" : (g_hm ? (g_org ? "FARFISA" : "HAMMOND") : "LOWREY"))),
+                           g_bank == BANK_OMNI ? 0xB71Fu : g_bank == BANK_POCKET ? 0xFD20u : g_bank == BANK_RHYTHM ? 0xFA8Au : g_bank == BANK_SHAPES ? 0x7E5Cu : g_bank == BANK_NES ? 0xD8A7u : (g_bank == 2 ? COL_APPLE_HI : (g_bank ? COL_BUBBLE_HI : (g_hm ? (g_org ? 0xF8A3u : 0xFD20u) : COL_GOLD_HI))), COL_STAGE_BG, 1u);
 
             char obuf[7];
             format_oct(obuf, g_octave_shift);
-            draw_text_blit(53u, 5u, obuf, COL_LEAF_HI, COL_STAGE_BG, 1u);
+            draw_text_blit((g_bank == BANK_NES || (g_bank == 0 && g_hm)) ? 59u : 53u, 5u, obuf, COL_LEAF_HI, COL_STAGE_BG, 1u);   /* (SAMPLES, HAMMOND: a letter longer) */
 
             if (g_bank == BANK_RHYTHM) {                 /* the RHYTHM bank: the tempo instead of HOLD */
                 char tb[9] = "BPM:";
                 seq_num(tb + 4, g_seq_bpm);
                 draw_text_blit(96u, 5u, tb, COL_APPLE_HI, COL_STAGE_BG, 1u);
             } else
-            draw_text_blit(96u, 5u, g_hold_on ? "HOLD:ON" : "HOLD:--",
+            draw_text_blit((g_bank == BANK_NES || (g_bank == 0 && g_hm)) ? 101u : 96u, 5u, g_hold_on ? "HOLD:ON" : "HOLD:--",
                            g_hold_on ? COL_APPLE_HI : COL_DIM, COL_STAGE_BG, 1u);
 
             int vol_pct = (int)(((float)m_raw / (float)FM1_MASTER_MAX) * 100.0f + 0.5f);
@@ -4368,12 +4602,32 @@ static void render_screen(void) {
                 draw_voice_card_icon((uint32_t)bt, col_x[bt % 4], row_y[bt / 4], voice_lit((uint32_t)bt), anim_phase);
         }
 
+        /* NES: as the sound starts and stops, the mushroom and the ghost (red / purple; colours / lavender) */
+        if (g_bank == BANK_NES && g_nes_snd != sounding) {
+            g_nes_snd = sounding;
+            for (uint32_t v = 0u; v < NUM_VOICES; v++)       /* (all: they settle when it stops) */
+                if (voice_lit(v)) draw_voice_card_icon(v, col_x[v % 4u], row_y[v / 4u], 1, anim_phase);
+        }
         /* WAVES: the icons follow the sound, redrawn every 150 ms while you play */
-        if ((g_bank == 4 || g_bank == BANK_POCKET || g_bank == BANK_OMNI) && sounding && g_tick_ms - g_dt_ms >= 150u) {
+        if ((g_bank == BANK_NES || g_bank == BANK_POCKET || g_bank == BANK_OMNI) && sounding && g_tick_ms - g_dt_ms >= 150u) {
             g_dt_ms = g_tick_ms;
             g_icon_t++;
             for (uint32_t v = 0u; v < NUM_VOICES; v++)
                 if (voice_lit(v)) draw_voice_card_icon(v, col_x[v % 4u], row_y[v / 4u], 1, anim_phase);
+        }
+
+        /* SHAPES: the lit shapes turn while you play; a note makes its shape jump, then settle */
+        if (g_bank == BANK_SHAPES && g_tick_ms - g_dt_ms >= 70u) {
+            static int sh_was_live = 0, sh_next_was = -1;
+            int live = sounding;
+            for (uint32_t v = 0u; v < NUM_VOICES; v++) if (g_sh_hit[v] > 0.01f) live = 1;
+            if (live || sh_was_live || sh_next_was != g_sh_next) {
+                g_dt_ms = g_tick_ms;
+                for (uint32_t v = 0u; v < NUM_VOICES; v++)
+                    if (voice_lit(v)) draw_voice_card_icon(v, col_x[v % 4u], row_y[v / 4u], 1, anim_phase);
+                for (uint32_t v = 0u; v < NUM_VOICES; v++) g_sh_hit[v] = g_sh_hit[v] > 0.01f ? g_sh_hit[v] * 0.72f : 0.0f;
+            }
+            sh_was_live = live; sh_next_was = g_sh_next;
         }
 
         /* WARM's police car catches fire slowly while you play, and burns out after */
@@ -4389,17 +4643,15 @@ static void render_screen(void) {
         }
 
         if (g_bank == BANK_POCKET) {
-            static float pv1 = -1.0f, pv2 = -1.0f, pvr = -1.0f, pvv = -1.0f;
-            static int pm = -1, pgen = -1;
-            if (pgen != g_seq_screen_gen) { pgen = g_seq_screen_gen; pm = -1; }   /* (the screen was cleared) */
-            int m = g_pp_mode;
-            if (pm != m || pv1 != g_pp_p1[m] || pv2 != g_pp_p2[m] || pvr != g_rev_mix || pvv != g_pp_vol) {
-                pm = m; pv1 = g_pp_p1[m]; pv2 = g_pp_p2[m]; pvr = g_rev_mix; pvv = g_pp_vol;
+            static float pv1 = -1.0f, pvr = -1.0f, pvv = -1.0f, pvf = -1.0f;
+            static int pgen = -1;
+            if (pgen != g_seq_screen_gen) { pgen = g_seq_screen_gen; pv1 = -1.0f; }   /* (the screen was cleared) */
+            if (pv1 != g_dly_mix || pvr != g_rev_mix || pvv != g_pp_vol || pvf != g_pk_flt) {
+                pv1 = g_dly_mix; pvr = g_rev_mix; pvv = g_pp_vol; pvf = g_pk_flt;
                 g_prev_decay = -1.0f; g_prev_rev_mix = -1.0f;
                 fm1_lcd_fill_rect(4u, 144u, 232u, 92u, COL_STAGE_BG);
                 char pbuf[6];
-                /* laid out as the other banks: REV top left, its first knob where DLY is,
-                 * VOL where DEC is, its second knob where FLT is */
+                /* laid out as the other banks: REV top left, DLY under it, VOL where DEC is, FLT under it */
                 draw_text_blit(12u, 151u, "REV", COL_BUBBLE_HI, COL_STAGE_BG, 1u);
                 draw_bar_meter(48u, 149u, 44u, 11u, g_rev_mix, COL_BUBBLE_MD);
                 format_pct(pbuf, g_rev_mix);
@@ -4408,16 +4660,16 @@ static void render_screen(void) {
                 draw_bar_meter(172u, 149u, 28u, 11u, g_pp_vol, COL_APPLE_MD);
                 format_pct(pbuf, g_pp_vol);
                 draw_text_blit(204u, 151u, pbuf, COL_TEXT, COL_STAGE_BG, 1u);
-                draw_text_blit(12u, 173u, PP_P1[m], COL_GOLD_HI, COL_STAGE_BG, 1u);
-                draw_bar_meter(48u, 171u, 44u, 11u, g_pp_p1[m], COL_GOLD);
-                format_pct(pbuf, g_pp_p1[m]);
+                draw_text_blit(12u, 173u, "DLY", COL_APPLE_HI, COL_STAGE_BG, 1u);
+                draw_bar_meter(48u, 171u, 44u, 11u, g_dly_mix, COL_APPLE_MD);
+                format_pct(pbuf, g_dly_mix);
                 draw_text_blit(96u, 173u, pbuf, COL_TEXT, COL_STAGE_BG, 1u);
-                draw_text_blit(136u, 173u, PP_P2[m], COL_LEAF_HI, COL_STAGE_BG, 1u);
-                draw_bar_meter(172u, 171u, 28u, 11u, g_pp_p2[m], COL_LEAF_MD);
-                format_pct(pbuf, g_pp_p2[m]);
+                draw_text_blit(136u, 173u, "FLT", COL_LEAF_HI, COL_STAGE_BG, 1u);
+                draw_bar_meter(172u, 171u, 28u, 11u, g_pk_flt, COL_LEAF_MD);
+                format_pct(pbuf, g_pk_flt);
                 draw_text_blit(204u, 173u, pbuf, COL_TEXT, COL_STAGE_BG, 1u);
-                draw_text_blit(12u, 204u, "K1:REV K2 K4:MODE K3:VOL OCT:TUNE", COL_GOLD, COL_STAGE_BG, 1u);
-                draw_text_blit(12u, 218u, "REC:BUTTON SCL:HOLD/HOLD=BACK", COL_DIM, COL_STAGE_BG, 1u);
+                draw_text_blit(12u, 204u, "K1:REV K2:DLY K3:VOL K4:FLT", COL_GOLD, COL_STAGE_BG, 1u);
+                draw_text_blit(12u, 218u, "HOLD ARP:ARP  FX: VIBRATO", COL_DIM, COL_STAGE_BG, 1u);
                 g_prev_mello_key = -99;
             }
         } else if (g_bank == BANK_OMNI) {
@@ -4455,7 +4707,7 @@ static void render_screen(void) {
             if (ot < 0 || ot >= OM_NTYPES) ot = 0;
             int show_sh = (g_om_vsel_ms != 0u && g_tick_ms - g_om_vsel_ms < 2000u);   /* ALGORITHM just turned */
             int sig = ((orr * 16 + ot) * 2 + (g_om_gate ? 1 : 0)) * 2 + (om_octave() > 0 ? 1 : 0) + (om_octave() < 0 ? 4096 : 0)
-                    + (show_sh ? 8192 * (1 + g_om_bsel) : 0);
+                    + (show_sh ? 8192 * (1 + g_om_bsel) : 0) + (arp_omni() ? 1 << 20 : 0);
             if (sig != osig) {
                 osig = sig;
                 char nb[12];
@@ -4475,6 +4727,7 @@ static void render_screen(void) {
                 } else
                     draw_text_blit(10u, 225u, oc > 0 ? "OCTAVE UP" : (oc < 0 ? "OCTAVE DOWN" : "F#5: OCT UP"),
                                    oc ? COL_APPLE_HI : COL_DIM, COL_STAGE_BG, 1u);
+                if (arp_omni()) draw_text_blit(98u, 225u, "ARP", COL_GOLD_HI, COL_STAGE_BG, 1u);   /* (the ARP plays the chord) */
             }
             if (olv[0] == -1) {                              /* the plate's frame */
                 fm1_lcd_fill_rect(122u, 201u, 112u, 35u, COL_BORDER);
@@ -4546,14 +4799,22 @@ static void render_screen(void) {
                 format_pct(pbuf, g_beat_tone);
                 draw_text_blit(202u, 173u, pbuf, COL_TEXT, COL_STAGE_BG, 1u);
                 draw_text_blit(12u, 204u, "TAP:BEAT ALGO:BPM K3:VOL K4:TONE", COL_GOLD, COL_STAGE_BG, 1u);
-                draw_text_blit(12u, 218u, "HOLD SEQ:DRUM SEQ HOLD PLAY:BACK", COL_DIM, COL_STAGE_BG, 1u);
+                draw_text_blit(12u, 218u, "HOLD PLAY:DRUM SEQ     HOME:BACK", COL_DIM, COL_STAGE_BG, 1u);
                 g_prev_mello_key = -99;
             }
+            {   /* (v383) the tempo, for a moment after ALGORITHM turns it - where the other banks show it */
+                static int rk = -99;
+                if (g_prev_mello_key == -99) { rk = -99; g_prev_mello_key = -98; }
+                int sb = g_bpm_knob_ms && (g_tick_ms - g_bpm_knob_ms) < KNOB_SHOW_MS, k = sb ? g_seq_bpm : -1;
+                if (k != rk) { rk = k; draw_bpm_gap(sb); }
+            }
         } else if (g_prev_rev_mix != g_rev_mix || g_prev_dly_mix != g_dly_mix ||
-            g_prev_decay != g_decay || g_prev_filter != g_filter_cutoff) {
+            g_prev_decay != (g_bank == BANK_SHAPES ? -2.0f - (float)g_sh_mode : g_decay) || g_prev_filter != g_filter_cutoff ||
+            (g_hm && g_bank == 0 ? 2.0f + g_warm : -1.0f) != g_prev_hm_warm) {
+            g_prev_hm_warm = g_hm && g_bank == 0 ? 2.0f + g_warm : -1.0f;
             g_prev_rev_mix = g_rev_mix;
             g_prev_dly_mix = g_dly_mix;
-            g_prev_decay = g_decay;
+            g_prev_decay = g_bank == BANK_SHAPES ? -2.0f - (float)g_sh_mode : g_decay;
             g_prev_filter = g_filter_cutoff;
 
             fm1_lcd_fill_rect(4u, 144u, 232u, 92u, COL_STAGE_BG);
@@ -4564,23 +4825,40 @@ static void render_screen(void) {
             format_pct(pbuf, g_rev_mix);
             draw_text_blit(96u, 151u, pbuf, COL_TEXT, COL_STAGE_BG, 1u);
 
+            if (g_bank == BANK_SHAPES) {             /* SHAPES: K3 the play mode (its voices have envelopes of their own) */
+                static const char *SH_MODE_NAMES[SH_MODES] = { "ROBIN", "RANDOM", "UNISON" };
+                draw_text_blit(136u, 151u, "MODE", COL_GOLD_HI, COL_STAGE_BG, 1u);
+                draw_text_blit(166u, 151u, SH_MODE_NAMES[g_sh_mode], COL_TEXT, COL_STAGE_BG, 1u);
+            } else {
             draw_text_blit(136u, 151u, "DEC", COL_GOLD_HI, COL_STAGE_BG, 1u);
             draw_bar_meter(162u, 149u, 36u, 11u, g_decay, COL_GOLD);
             format_pct(pbuf, g_decay);
             draw_text_blit(202u, 151u, pbuf, COL_TEXT, COL_STAGE_BG, 1u);
+            }
 
+            if (g_hm && g_bank == 0) {               /* HAMMOND: K2 is WARMTH (the amp's drive) */
+                draw_text_blit(12u, 173u, "WRM", COL_APPLE_HI, COL_STAGE_BG, 1u);
+                draw_bar_meter(38u, 171u, 54u, 11u, g_warm, 0xFD20u);
+                format_pct(pbuf, g_warm);
+                draw_text_blit(96u, 173u, pbuf, COL_TEXT, COL_STAGE_BG, 1u);
+            } else {
             draw_text_blit(12u, 173u, "DLY", COL_APPLE_HI, COL_STAGE_BG, 1u);
             draw_bar_meter(38u, 171u, 54u, 11u, g_dly_mix, COL_APPLE_MD);
             format_pct(pbuf, g_dly_mix);
             draw_text_blit(96u, 173u, pbuf, COL_TEXT, COL_STAGE_BG, 1u);
+            }
 
             draw_text_blit(136u, 173u, "FLT", COL_LEAF_HI, COL_STAGE_BG, 1u);
             draw_bar_meter(162u, 171u, 36u, 11u, g_filter_cutoff, COL_LEAF_MD);
             format_pct(pbuf, g_filter_cutoff);
             draw_text_blit(202u, 173u, pbuf, COL_TEXT, COL_STAGE_BG, 1u);
 
+            if (g_bank == BANK_SHAPES) {
+                draw_text_blit(12u, 204u, "TAP: IN/OUT  K3:MODE K4:FLT", COL_GOLD, COL_STAGE_BG, 1u);
+            } else {
             draw_text_blit(12u, 204u, "SEL:HLD SAVE:AD K3:DEC K4:FLT", COL_GOLD, COL_STAGE_BG, 1u);
-            draw_text_blit(12u, 218u, "HOLD SAVE: MEL FLUTE ON/OFF", COL_DIM, COL_STAGE_BG, 1u);
+            draw_text_blit(12u, 218u, (g_hm && g_bank == 0) ? (g_org ? "PRESETS:VIB HOME:BOOST" : "PRESETS: LESLIE OFF/SLOW/FAST") : "HOLD SAVE: MELLO ON/OFF", COL_DIM, COL_STAGE_BG, 1u);   /* (HAMMOND: no Mellotron - its LESLIE) */
+            }
             g_prev_mello_key = -99;   /* the panel was repainted: redraw the strip */
         }
 
@@ -4589,18 +4867,54 @@ static void render_screen(void) {
             int frame = sounding ? (int)((g_tick_ms / 140u) & 3u) : 0;
             int show_lv = g_mel_knob_ms && (g_tick_ms - g_mel_knob_ms) < KNOB_SHOW_MS && g_bank != BANK_RHYTHM && g_bank != BANK_OMNI;
             int key = (mel_on ? (sounding ? frame : 10) : -1) + (show_lv ? 1000 + (int)(g_mel_level * 100.0f + 0.5f) * 20 : 0);
-            static int prev_tape_key = -99, prev_bpm_key = -99;
-            if (g_prev_mello_key == -99) { prev_tape_key = -99; prev_bpm_key = -99; }   /* (the panel was repainted) */
+            static int prev_tape_key = -99, prev_bpm_key = -99, prev_arp_key = -99, prev_bst_key = -99;
+            if (g_prev_mello_key == -99) { prev_tape_key = -99; prev_bpm_key = -99; prev_arp_key = -99; prev_bst_key = -99; }   /* (the panel was repainted) */
+            {   /* (v387) FARFISA: its BOOSTER on (tap HOME), bottom right */
+                int bk = (g_hm && g_org && g_bank == 0) ? g_ff_boost : 0;
+                if (bk != prev_bst_key) {
+                    prev_bst_key = bk;
+                    fm1_lcd_fill_rect(166u, 216u, 40u, 11u, COL_STAGE_BG);
+                    static const char *BN[4] = { "", "MTB", "MTB+", "ALL" };
+                    if (bk) draw_text_blit(bk == 2 ? 178u : 184u, 218u, BN[bk], 0xFD20u, COL_STAGE_BG, 1u);
+                }
+            }
+            int akey = (g_arp_mode != ARP_OFF && !g_rhythm_ui && (g_bank == 0 || g_bank == 1 || g_bank == 2 || g_bank == BANK_SHAPES || g_bank == BANK_NES ||
+                                                                 g_bank == BANK_POCKET)) ? g_arp_mode : 0;
+            if (akey != prev_arp_key) {                 /* the ARP on: ARP, bottom right */
+                prev_arp_key = akey;
+                fm1_lcd_fill_rect(208u, 216u, 26u, 11u, COL_STAGE_BG);
+                if (akey) draw_text_blit(212u, 218u, akey == ARP_GLIDE ? "GLD" : (akey == ARP_PGLIDE ? "PGL" : "ARP"), COL_GOLD_HI, COL_STAGE_BG, 1u);
+            }
+            if (g_bank == 0 && g_hm) key = g_org ? 30000 + g_ff_deep + 2 * g_ff_fast + 4 * !!g_voice_on[4] + 8 * (g_ff_pre + 1) + 1000 * ff_pre_changed() : 20000 + g_hm_les;   /* HAMMOND: the LESLIE where the Mellotron
+                                                                                                shows (FARFISA: its vibrato's depth) */
             if (key != g_prev_mello_key) {
                 g_prev_mello_key = key;
+                if (g_bank == 0 && g_hm) {
+                    fm1_lcd_fill_rect(MELLO_X, MELLO_Y, 89u, 12u, COL_STAGE_BG);
+                    if (g_org) {
+                        fm1_lcd_fill_rect(BPM_X - 2u, MELLO_Y, 124u, 12u, COL_STAGE_BG);
+                        draw_text_blit(MELLO_X, MELLO_Y + 2u, g_ff_deep ? (g_ff_fast ? "HEAVY FAST" : "HEAVY SLOW") : (g_ff_fast ? "LIGHT FAST" : "LIGHT SLOW"),
+                                       g_voice_on[4] ? 0x5D7Fu : COL_DIM, COL_STAGE_BG, 1u);
+                        draw_text_blit(BPM_X - 2u, MELLO_Y + 2u, g_ff_pre >= 0 ? ff_pre_name(g_ff_pre) : "ALGO: PRESETS",
+                                       (g_ff_pre >= 0 && !ff_pre_changed()) ? 0xFD20u : COL_DIM, COL_STAGE_BG, 1u);
+                        if (g_ff_pre >= 0 && ff_pre_changed()) {   /* (v387: changed since - its name crossed out) */
+                            uint32_t w = 0u; for (const char *c = ff_pre_name(g_ff_pre); *c; c++) w += 6u;
+                            if (w > 124u) w = 124u;
+                            fm1_lcd_fill_rect(BPM_X - 3u, MELLO_Y + 5u, w + 1u, 1u, 0xFD20u);
+                        }
+                    } else
+                    draw_text_blit(MELLO_X, MELLO_Y + 2u, g_hm_les == 2 ? "LESLIE FAST" : (g_hm_les ? "LESLIE SLOW" : "LESLIE OFF"),
+                                   g_hm_les ? 0xFD20u : COL_DIM, COL_STAGE_BG, 1u);
+                } else
                 draw_mello_strip(mel_on, frame, show_lv);
             }
-            int show_bpm = g_bpm_knob_ms && (g_tick_ms - g_bpm_knob_ms) < KNOB_SHOW_MS && g_bank != BANK_RHYTHM && g_bank != BANK_OMNI;
+            int show_bpm = g_bpm_knob_ms && (g_tick_ms - g_bpm_knob_ms) < KNOB_SHOW_MS && g_bank != BANK_OMNI;   /* (v383: RHYTHM too) */
             int bkey = show_bpm ? g_seq_bpm : -1;
-            if (bkey != prev_bpm_key) { prev_bpm_key = bkey; draw_bpm_gap(show_bpm); }
-            int tp_on = tape_is_on() && g_bank != BANK_RHYTHM;
+            const int ff_strip = g_hm && g_org && g_bank == 0;   /* (FARFISA: its preset's name there - no tempo, no TAPE) */
+            if (bkey != prev_bpm_key && !ff_strip) { prev_bpm_key = bkey; draw_bpm_gap(show_bpm); }
+            int tp_on = tape_is_on() && g_bank != BANK_RHYTHM && !(g_hm && g_org && g_bank == 0);   /* (FARFISA: its preset there) */
             int tkey = tp_on ? (sounding ? frame : 10) : -1;
-            if (tkey != prev_tape_key) {
+            if (tkey != prev_tape_key && !ff_strip) {
                 prev_tape_key = tkey;
                 draw_tape_strip(tp_on, frame);
             }
@@ -4644,15 +4958,16 @@ static void render_screen(void) {
         }
     } else if (g_view == VIEW_GLOBAL) {
         static int p_gen = -1, p_sig = -1;
-        static const int ROW_BANK[5] = { 0, 1, 2, 4, BANK_RHYTHM };
-        static const char *ROW_NAME[5] = { "BANK A", "BANK B", "BANK C", "WAVES", "RHYTHM" };
+        static const int ROW_BANK[4] = { 0, 1, 2, BANK_RHYTHM };
+        static const char *ROW_NAME[4] = { "LOWREY", "THRIFT", "GLITCH", "RHYTHM" };
         static const char *OUT_NAME[4] = { "KEYS", "SEQUENCER", "DRUMS", "CLOCK" };
         int outv[4] = { g_mo_keys, g_mo_seq, g_mo_drums, g_mo_clock };
         int sig = g_midi_multi * 7 + g_glob_row * 131 + g_mo_om_keys * 977;
         for (int i = 0; i < 3; i++) sig = sig * 19 + g_mo_om_ch[i];
-        for (int i = 0; i < 5; i++) sig = sig * 17 + g_bank_ch[ROW_BANK[i]];
+        for (int i = 0; i < 4; i++) sig = sig * 17 + g_bank_ch[ROW_BANK[i]];
         for (int i = 0; i < 4; i++) sig = sig * 3 + outv[i];
         sig = sig * 3 + g_usb_split;
+        sig = sig * 3 + g_play_together;
         if (p_gen != g_seq_screen_gen) {
             p_gen = g_seq_screen_gen; p_sig = -1;
             fm1_lcd_fill_rect(8u, 8u, 224u, 224u, COL_STAGE_BG);
@@ -4709,7 +5024,7 @@ static void render_screen(void) {
                 draw_text_blit(20u, y, "BANK ON SCREEN: ANY CHANNEL", COL_DIM, COL_STAGE_BG, 1u);
                 y += 12u;
             } else {
-                for (int i = 0; i < 5; i++) {
+                for (int i = 0; i < 4; i++) {
                     char cb[8] = "CH ";
                     int c = g_bank_ch[ROW_BANK[i]];
                     if (c == 0) { cb[0] = 'O'; cb[1] = 'F'; cb[2] = 'F'; cb[3] = 0; }
@@ -4735,10 +5050,12 @@ static void render_screen(void) {
                 GLOB_LINE("OMNI CH", cb, g_mo_om_keys ? COL_DIM : COL_GOLD_HI);
             }
             GLOB_LINE("USB SPLIT", g_usb_split ? "L:ORGAN R:DRUMS" : "OFF", g_usb_split ? COL_LEAF_HI : COL_DIM);
+            y += 6u;                                     /* (a gap: not a MIDI OUT setting) */
+            GLOB_LINE("SEQ PLAY", g_play_together ? "TOGETHER" : "SEPARATE", g_play_together ? COL_LEAF_HI : COL_GOLD_HI);
             #undef GLOB_LINE
-            int nin_ = g_midi_multi ? 6 : 1;
-            fm1_lcd_fill_rect(10u, 216u, 220u, 12u, COL_STAGE_BG);
-            draw_text_blit(14u, 218u, g_glob_row == nin_ + 5 ? "K1:CHORD K2:STRUM K3:BASS CHANNEL"
+            int nin_ = g_midi_multi ? 5 : 1;
+            fm1_lcd_fill_rect(10u, 220u, 220u, 11u, COL_STAGE_BG);
+            draw_text_blit(14u, 222u, g_glob_row == nin_ + 5 ? "K1:CHORD K2:STRUM K3:BASS CHANNEL"
                                                              : "SEL:CHOOSE K1:CHANGE HOLD GLO:BACK", COL_LEAF_HI, COL_STAGE_BG, 1u);
         }
     } else if (g_view == VIEW_DSEQ) {
@@ -4755,9 +5072,10 @@ static void render_screen(void) {
             draw_text_blit(14u, 186u, "SEL:DRUM  WHITE KEYS:STEPS", COL_GOLD, COL_STAGE_BG, 1u);
             draw_text_blit(14u, 197u, "PLAY:START REC:LIVE HOLD REC:CLR", COL_GOLD, COL_STAGE_BG, 1u);
             draw_text_blit(14u, 208u, "ALGO:BPM K2:LEN PRESETS:PATTERN", COL_LEAF_HI, COL_STAGE_BG, 1u);
-            draw_text_blit(14u, 219u, "HOLD EDIT+DRUM:ERASE HOLD SEQ:BACK", COL_LEAF_HI, COL_STAGE_BG, 1u);
+            draw_text_blit(14u, 219u, "HOLD EDIT+DRUM:ERASE HOLD SEQ:NOTE", COL_LEAF_HI, COL_STAGE_BG, 1u);
         }
         static int p_pat = -9, p_next = -9;
+        { static int pm = -1, pg = -1; met_draw_label(&pm, g_seq_screen_gen, &pg); }
         if (p_ver == 0xFFFFFFFFu && p_play == -1) p_pat = -9;
         if (g_dseq_pat != p_pat || g_dseq_next != p_next) { p_pat = g_dseq_pat; p_next = g_dseq_next; seq_draw_pat(p_pat, p_next); }
         int play = g_dseq_play, rec = g_dseq_rec;
@@ -4830,20 +5148,22 @@ static void render_screen(void) {
         }
     } else if (g_view == VIEW_SEQ) {
         static int p_play = -1, p_rec = -1, p_bpm = -1, p_len = -1, p_gate = -1, p_sw = -1;
-        static int p_step = -1, p_cur = -1;
+        static int p_step = -1, p_cur = -1, p_lbl = -2;
         static uint32_t p_ver = 0xFFFFFFFFu;
         static int p_view_gen = -1;
         if (p_view_gen != g_seq_screen_gen) {               /* the screen was just opened */
             p_view_gen = g_seq_screen_gen;
             p_play = p_rec = p_bpm = p_len = p_gate = p_sw = p_step = p_cur = -1;
+            p_lbl = -2;
             p_ver = 0xFFFFFFFFu;
             fm1_lcd_fill_rect(8u, 8u, 224u, 224u, COL_STAGE_BG);
             draw_text_blit(16u, 16u, "SEQUENCER", COL_GOLD_HI, COL_STAGE_BG, 2u);
             draw_text_blit(14u, 196u, "PLAY:GO  REC:REC  HOLD REC:CLEAR", COL_GOLD, COL_STAGE_BG, 1u);
             draw_text_blit(14u, 208u, "EDIT:TIE  HOLD EDIT:ERASE  SEL:STEP", COL_GOLD, COL_STAGE_BG, 1u);
-            draw_text_blit(14u, 220u, "PRESETS:PATTERN  HOLD SEQ:BACK", COL_LEAF_HI, COL_STAGE_BG, 1u);
+            draw_text_blit(14u, 220u, "PRESETS:PATTERN  HOLD SEQ:DRUMS", COL_LEAF_HI, COL_STAGE_BG, 1u);
         }
         static int p_pat = -9, p_next = -9;
+        { static int pm = -1, pg = -1; met_draw_label(&pm, g_seq_screen_gen, &pg); }
         if (p_ver == 0xFFFFFFFFu && p_play == -1) p_pat = -9;
         if (g_seq_pat != p_pat || g_seq_next != p_next) { p_pat = g_seq_pat; p_next = g_seq_next; seq_draw_pat(p_pat, p_next); }
         int play = g_seq_play, rec = g_seq_rec;
@@ -4883,10 +5203,21 @@ static void render_screen(void) {
         }
         int step = play ? g_seq_step : -1;
         int cur = (rec && !play) ? g_seq_cur : -1;
+        {                                                    /* past 32 steps: the page with the step playing (or the cursor) */
+            int f = step >= 0 ? step : (cur >= 0 ? cur : g_seq_page);
+            int pg = (g_seq_len > 32 && f >= 32) ? 32 : 0;
+            if (pg != g_seq_page) { g_seq_page = pg; p_ver = 0xFFFFFFFFu; }
+            int lbl = g_seq_len > 32 ? pg : -1;
+            if (lbl != p_lbl) {
+                p_lbl = lbl;
+                fm1_lcd_fill_rect(150u, 34u, 78u, 8u, COL_STAGE_BG);   /* (under PLAY/REC, over LEN) */
+                if (lbl >= 0) draw_text_blit(190u, 34u, lbl ? "33-64" : " 1-32", COL_BUBBLE_HI, COL_STAGE_BG, 1u);
+            }
+        }
         uint32_t ver = g_seq_ver;
         if (ver != p_ver) {                                  /* the pattern changed: every cell */
             p_ver = ver;
-            for (int i = 0; i < SEQ_SHOWN; i++) seq_draw_cell(i, i == step, i == cur);
+            for (int i = g_seq_page; i < g_seq_page + SEQ_SHOWN; i++) seq_draw_cell(i, i == step, i == cur);
             p_step = step;
             p_cur = cur;
         } else {
@@ -4901,8 +5232,11 @@ static void render_screen(void) {
                 p_cur = cur;
             }
         }
-    } else if (g_view == VIEW_FX_REVERB || g_view == VIEW_FX_DELAY || g_view == VIEW_FX_TAPE || g_view == VIEW_FX_WARM) {
+    } else if (g_view == VIEW_FX_REVERB || g_view == VIEW_FX_DELAY || g_view == VIEW_FX_TAPE || g_view == VIEW_FX_WARM || g_view == VIEW_FX_VIB ||
+               g_view == VIEW_FX_CRUSH) {
         draw_fx_page();
+    } else if (g_view == VIEW_ARP) {
+        draw_arp_page();
     }
 }
 
@@ -6692,7 +7026,1883 @@ static float g_note_inc_base[FM1_NOTE_KEYS];
 static float g_note_inc[FM1_NOTE_KEYS]; /* per-block, includes octave shift */
 static float g_midi_inc[128];           /* MIDI notes at true pitch */
 
+static void xy_init(void);
+/* bank A's FLUTE: one cycle of the Teenie Genie's flute, from the user's recording of it (mid C): the note, then
+ * H2 -22 dB, H3 -27, H4 -38, H5 -42, H6 -50, H7 -53, H8 -58 - soft and a little hollow; as loud as the old one
+ * (0.45 + 0.10 at the octave). A table: no more work a note than before */
+#define FL_TBL_N 1024
+static float g_fl_tbl[FL_TBL_N + 1];
+static void init_fl_tbl(void) {
+    static const float FLH[8] = { 0.45902f, 0.03646f, 0.02050f, 0.00578f, 0.00365f, 0.00145f, 0.00103f, 0.00058f };
+    for (int i = 0; i <= FL_TBL_N; i++) {
+        float t = 6.2831853f * (float)i / (float)FL_TBL_N, v = 0.0f;
+        for (int h = 0; h < 8; h++) v += FLH[h] * sinf((float)(h + 1) * t);
+        g_fl_tbl[i] = v;
+    }
+}
+/* bank A's VIBES: one cycle of the Teenie Genie's vibraharp (mid C), and its vibrato (6.7 Hz, +/-24 cents: the pitch
+ * times g_vh_mul, a block at a time) */
+static float g_vh_tbl[FL_TBL_N + 1], g_vh_tbl8[FL_TBL_N + 1];
+static float g_vh_tk[4][FL_TBL_N + 1];   /* (going up from middle C: 1/4, 1/2, 3/4 of the way to high C's tone, and all of it) */   /* (all 24 overtones; the first 8: high notes, where the rest would pass 18 kHz) */
+static float g_vh_ph = 0.0f, g_vh_mul = 1.0f;
+#ifndef VH_LEVEL
+#define VH_LEVEL 0.4347f
+#endif
+#define LAYER_VHF (1u << 20)   /* (render only: VIBES fading in or out) */
+#define LAYER_FLD (1u << 21)   /* (render only: FLUTE's phase moved, after riding VIBES) */
+#define VH_INC_MID (261.63f / (float)FM1_AUDIO_RATE)   /* (middle C, and below: its tone) */
+#define VH_INC_HI  (523.25f / (float)FM1_AUDIO_RATE)   /* (high C, and up: high C's) */
+#ifndef FV_OFS
+#define FV_OFS 0.125f
+#endif
+static void init_vh_tbl(void) {
+    static const float VHH[24] = { 1.0000000f, 0.0812831f, 0.0495450f, 0.0124451f, 0.0050119f, 0.0038905f, 0.0017378f, 0.0012445f, 0.0014353f, 0.0006797f, 0.0008857f, 0.0006793f, 0.0006106f, 0.0006537f, 0.0005824f, 0.0005168f, 0.0007482f, 0.0004702f, 0.0005049f, 0.0006286f, 0.0004554f, 0.0004822f, 0.0004719f, 0.0004611f };   /* (middle C - fitted: through the vibrato it measures as the organ does) */
+    /* high C and up: half way from middle C's tone to the organ's high C (a stronger octave, the 3rd and 4th a
+     * little weaker) - the user asked for the change "a bit more subtle"; between them, a blend by pitch */
+    static const float VHH_HI[24] = { 1.0000000f, 0.1338263f, 0.0396416f, 0.0114533f, 0.0058419f, 0.0040548f, 0.0025748f, 0.0020862f, 0.0020462f, 0.0015361f, 0.0015122f, 0.0014188f, 0.0017416f, 0.0012947f, 0.0014665f, 0.0019314f, 0.0017020f, 0.0014662f, 0.0016052f, 0.0014699f, 0.0014571f, 0.0016411f, 0.0015014f, 0.0012205f };
+    for (int i = 0; i <= FL_TBL_N; i++) {
+        float t = 6.2831853f * (float)i / (float)FL_TBL_N, v = 0.0f;
+        float v8 = 0.0f;
+        float vh = 0.0f;
+        for (int h = 0; h < 24; h++) { float sn = sinf((float)(h + 1) * t); v += VHH[h] * sn; vh += VHH_HI[h] * sn; if (h == 7) v8 = vh; }
+        g_vh_tbl[i] = v; g_vh_tbl8[i] = v8;
+        for (int k = 0; k < 4; k++) g_vh_tk[k][i] = v + 0.25f * (float)(k + 1) * (vh - v);
+    }
+}
+/* bank A's REED: the Teenie Genie's REED (REED_MID_C01.wav) - its overtones measured at middle C, which climb toward
+ * a buzz around 7.7 kHz - with that buzz (the 9th overtone up) 12 dB down, the user's pick ("R7"). The same shape on
+ * every note (not brighter going up, as the organ's is), the same tone on every note: no climb to a buzz (v361), a gentle fade past 9 kHz. One table each half
+ * octave (the overtones each can hold without passing 18 kHz), chosen a block at a time. */
+#define RD_NB 11                             /* (half an octave each - v359: an octave each, B4 sat at the bottom of an
+                                                octave whose table was made for C5's top: a horrendous buzz just under C5) */
+static float g_rd_tbl[RD_NB][FL_TBL_N + 1];
+static float g_rd_ft[RD_NB];                 /* (each table's top pitch: 130.81 Hz x 2^(b/2)) */
+#ifndef RD_FALL
+#define RD_FALL 2.5f
+#endif
+#ifndef RD_FC
+#define RD_FC 9000.0f
+#endif
+#ifndef RD_FREF
+#define RD_FREF fmid
+#endif
+#ifndef RD_S0
+#define RD_S0 0.0f
+#endif
+#ifndef RD_S1
+#define RD_S1 0.0f
+#endif
+#ifndef RD_G0
+#define RD_G0 1.0f
+#endif
+#ifndef RD_G1
+#define RD_G1 1.0f
+#endif
+#ifndef RD_LEVEL
+#define RD_LEVEL 0.178f
+#endif
+static void init_rd_tbl(void) {
+    static const signed char RDB[60] = { 0, -20, -18, -31, -29, -29, -26, -27, -24, -25, -22, -23, -20, -22, -19, -20, -17, -18, -15, -16, -14, -14, -12, -11, -10, -9, -8, -7, -7, -6, -7, -7, -8, -9, -10, -11, -11, -13, -13, -15, -14, -16, -15, -18, -16, -19, -17, -19, -18, -20, -19, -21, -20, -21, -21, -22, -22, -22, -23, -23 };   /* (dB, H1-H60, at middle C) */
+    for (int b = 0; b < RD_NB; b++) {
+        float ftop = 130.81f * powf(2.0f, 0.5f * (float)b), fmid = ftop * 0.8409f;   /* (the half octave's top; its middle) */
+        g_rd_ft[b] = ftop;
+        const int lowb = ftop < 131.0f ? 0 : (ftop < 262.0f ? 1 : 2);   /* (below C3; C3 to middle C; above) */
+        for (int i = 0; i <= FL_TBL_N; i++) g_rd_tbl[b][i] = 0.0f;
+        for (int h = 1; (float)h * ftop < 21500.0f; h++) {   /* (none past 21.5 kHz even at the half octave's top: no aliasing) */
+            float db = h <= 8 ? (float)RDB[h - 1] : -27.0f - RD_FALL * (float)(h - 8);   /* (v361: from the 9th overtone up
+                                                        the organ's climb to its buzz is gone - falling instead, so there is no
+                                                        buzz for the fade to uncover note by note; the reed's own first eight kept) */
+            /* its top fading: as two one-pole lowpasses at 8.5 kHz would, reckoned at the half octave's middle note */
+            float F = (float)h * RD_FREF, q = (F / RD_FC) * (F / RD_FC);
+            db -= 10.0f * log10f(1.0f + q * q);      /* (past 9 kHz, 24 dB an octave, reckoned at the half octave's middle -
+                                                        with no buzz left to uncover, it need not be strict) */
+            if (lowb < 2 && (RD_S0 > 0.0f || RD_S1 > 0.0f)) {   /* (v358's easing below middle C: not needed with the buzz gone, v361 - 0) */
+                float Fa = (float)h * fmid;
+                if (Fa > 1000.0f) db -= (lowb == 0 ? RD_S0 : RD_S1) * log2f(Fa / 1000.0f);
+            }
+            if (db < -90.0f) continue;
+            float a = powf(10.0f, db / 20.0f) * (lowb == 0 ? RD_G0 : (lowb == 1 ? RD_G1 : 1.0f)), ph = 0.3f * (float)(h * h);
+            for (int i = 0; i <= FL_TBL_N; i++) g_rd_tbl[b][i] += a * sinf(6.2831853f * (float)h * (float)i / (float)FL_TBL_N + ph);
+        }
+    }
+}
+/* ===== HAMMOND: the drawbars. Nine footages - 16' 5 1/3' 8' 4' 2 2/3' 2' 1 3/5' 1 1/3' 1' - are harmonics 1 3 2 4 6
+ * 8 10 12 16 of the 16' tonewheel; each drawbar step is 3 dB. The registration lit is made into one cycle a table, an
+ * octave of the keyboard each (high up, footages past the top tonewheel, ~5.9 kHz, fold back an octave, as on the
+ * organ, but here only past 18 kHz - folding at 5.9 kHz jumped octaves note to note); built when the buttons change, into the table set not playing, then swapped. */
+#define FF_NOTE_COST 58                     /* (FARFISA: a note - measured, v375 (tables): 58) */
+#define FF_FOOT_COST 22                     /* (... and each footage sounding: v375 ~21) */
+#define FF_BUS_COST 2                       /* (v375: the voices are in the tables - the bus only its level) */
+#define FF_VOICE_COST 0
+#define CRUSH_COST 60                       /* (CRUSH on: 56) */
+#define HM_TN 256
+#define HM_NB 6
+static float g_hm_tbl[2][HM_NB][HM_TN + 1];
+static volatile int g_hm_cur = 0;
+static int g_hm_key = -1;                    /* (the registration the tables hold) */
+static int g_hm_perc = 0;                    /* PERC lit */
+#ifndef HM_LEVEL
+#define HM_LEVEL 0.160f                     /* (v382: 2 dB more down; v378 0.202, was 0.254) */
+#endif
+#define HM_PERC 0.70f                        /* PERC (2 2/3'): about as loud as a drawbar out at 7 */
+#define HM_CK_LEN 110                        /* key click: 2.5 ms */
+#define HM_CLICK 0.10f
+static float g_hm_pdec = 0.99981f;           /* PERC's fall a sample (set at start: e-fold in 0.12 s) */
+static uint32_t g_hm_rng = 22222u;
+static const uint8_t HM_HARM[9] = { 1, 3, 2, 4, 6, 8, 10, 12, 16 };
+static void hm_registration(const int *von, uint8_t *db) {   /* the lit ones together: each drawbar as far out as any has it */
+    for (int k = 0; k < 9; k++) db[k] = 0;
+    for (int v = 0; v < 7; v++) if (von[v]) for (int k = 0; k < 9; k++) if (HM_REG[v][k] > db[k]) db[k] = HM_REG[v][k];
+}
+static void ff_update(const int *von);
+static void hm_update(void) {                /* (the control side: rebuild the tables if the buttons changed) */
+    const int *von = (g_bank == 0) ? g_voice_on : g_bank_voices[0];
+    if (g_org) { g_hm_perc = 0; ff_update(von); return; }   /* (FARFISA: its own) */
+    uint8_t db[9];
+    hm_registration(von, db);
+    int key = 0;
+    for (int k = 0; k < 9; k++) key = key * 9 + db[k];
+    g_hm_perc = von[7] ? 1 : 0;
+    if (key == g_hm_key) return;
+    g_hm_key = key;
+    int nx = g_hm_cur ^ 1;
+    for (int b = 0; b < HM_NB; b++) {
+        float amp[17];
+        for (int h = 0; h < 17; h++) amp[h] = 0.0f;
+        float fsub = 130.81f * (float)(1 << b) * 0.5f;   /* (the top of this octave: its 16') */
+        for (int k = 0; k < 9; k++) {
+            if (!db[k]) continue;
+            int h = HM_HARM[k];
+            while (h > 1 && (float)h * fsub > 18000.0f && (h & 1) == 0) h >>= 1;   /* (only up past C7: folded below 18 kHz) */
+            if ((float)h * fsub > 18000.0f) continue;
+            amp[h] += powf(10.0f, -3.0f * (float)(8 - db[k]) / 20.0f);
+        }
+        for (int i = 0; i <= HM_TN; i++) {
+            float t = 6.2831853f * (float)i / (float)HM_TN, v = 0.0f;
+            for (int h = 1; h < 17; h++) if (amp[h] > 0.0f) v += amp[h] * sinf((float)h * t);
+            g_hm_tbl[nx][b][i] = v;
+        }
+    }
+    g_hm_cur = nx;
+}
+/* ===== FARFISA (v372): the Mini Compact, made as the organ makes it - each note its divider's three footages, octaves of
+ * one oscillator (no beating): each a near-square (a square less a saw: odd harmonics as a square's, the even ones under
+ * half - the dividers' saw-and-pulse blend), bandlimited (PolyBLEP). The notes sum on the organ's bus, and the voice tabs
+ * are fixed filters on it, as the organ's passive ones (so a tab's colour moves along the keyboard): DOLCE round (two
+ * poles at 1.1 kHz), PRINCIPALE bright (one at 2.8 kHz), STRINGS thin (two-pole highpass at 1.6 kHz, rolled off past
+ * 7 kHz); the voices lit add. Footages and voices eased in and out over a block (no clicks). Vibrato: all the notes'
+ * pitch, near a sine - 5.0 Hz SLOW, 5.8 FAST; +-18.5 cents LIGHT, +-37 HEAVY (Nord's Farfisa model, from its
+ * firmware). No LESLIE, no PERC. */
+static float g_ff_vg[3] = { 1.0f, 1.0f, 1.0f };   /* (each voice's level: the three as loud at C4, 8') */
+static float g_ff_vm0 = 1.0f, g_ff_vm1 = 1.0f;     /* (the vibrato's pitch at the block's start and end) */
+static float g_ff_f0[4], g_ff_f1[4];               /* (the footages' levels at the block's start and end: 16' 8' 4' 2 2/3') */
+static float g_ff_t[6];                             /* (targets: footages 16' 8' 4', voices DOLCE PRINCIPALE STRINGS) */
+#ifndef FF_LEVEL
+#define FF_LEVEL 27.0f                    /* (v375: the measured overtones are at the plugin's own level - this brings them to ours) */
+#endif
+/* FARFISA (v375): Combo Model F measured - each set's waveform at every pitch, C2 (36) to G8 (115): its overtones
+ * (FFP_K of them; past 55 dB down, left out), each level in half dB under the loudest (255: none) and phase in 256ths of
+ * a turn, on the oscillators' own phase - one octave's twice the octave below's, as the plugin's are - so footages line
+ * up as they do there; FFP_REF the loudest one's level. Sets: DOLCE, PRINCIPALE, STRINGS, D+P, D+S, P+S, D+P+S (the
+ * tabs interact - each mix measured), BOOSTER (knee 0), BOOSTER (knee half way), ALL BOOST. */
+#define FFP_LO 36
+#define FFP_N 80
+#define FFP_V 10
+static const uint16_t FFP_OFS[FFP_V][FFP_N] = {
+    { 0, 21, 40, 59, 78, 99, 120, 138, 157, 174, 190, 206, 224, 242, 257, 274, 290, 305, 321, 336, 353, 366, 381, 395, 408, 422, 434, 447, 461, 472, 484, 495, 505, 516, 528, 539, 549, 563, 574, 585, 594, 604, 615, 623, 632, 642, 650, 659, 668, 677, 685, 692, 700, 707, 714, 721, 728, 735, 742, 749, 756, 762, 768, 774, 779, 784, 789, 794, 799, 803, 807, 810, 813, 816, 820, 824, 827, 830, 833, 836 },
+    { 839, 878, 918, 951, 988, 1041, 1098, 1138, 1189, 1229, 1261, 1304, 1352, 1396, 1427, 1471, 1513, 1552, 1593, 1628, 1673, 1704, 1747, 1782, 1818, 1850, 1886, 1923, 1954, 1985, 2019, 2053, 2083, 2115, 2145, 2176, 2201, 2231, 2257, 2279, 2301, 2323, 2346, 2366, 2385, 2403, 2420, 2437, 2453, 2469, 2483, 2497, 2511, 2524, 2535, 2546, 2557, 2568, 2578, 2588, 2597, 2606, 2614, 2622, 2629, 2636, 2642, 2648, 2654, 2659, 2664, 2669, 2673, 2677, 2681, 2685, 2688, 2691, 2694, 2697 },
+    { 2700, 2756, 2823, 2869, 2922, 3018, 3114, 3178, 3274, 3340, 3385, 3459, 3548, 3612, 3657, 3721, 3785, 3849, 3913, 3964, 4028, 4074, 4138, 4187, 4244, 4291, 4354, 4415, 4462, 4507, 4561, 4612, 4660, 4705, 4748, 4788, 4826, 4862, 4896, 4928, 4958, 4986, 5013, 5038, 5062, 5084, 5105, 5125, 5144, 5162, 5179, 5195, 5210, 5224, 5237, 5249, 5261, 5272, 5282, 5292, 5301, 5310, 5318, 5326, 5333, 5340, 5346, 5352, 5358, 5363, 5368, 5373, 5377, 5381, 5385, 5389, 5392, 5395, 5398, 5401 },
+    { 5404, 5452, 5504, 5543, 5587, 5651, 5724, 5770, 5829, 5872, 5906, 5952, 6004, 6050, 6082, 6126, 6168, 6204, 6245, 6277, 6318, 6348, 6387, 6419, 6451, 6481, 6514, 6547, 6575, 6600, 6631, 6662, 6688, 6715, 6742, 6769, 6791, 6819, 6844, 6866, 6888, 6909, 6930, 6949, 6968, 6986, 7003, 7019, 7035, 7052, 7067, 7081, 7095, 7109, 7122, 7134, 7145, 7156, 7166, 7176, 7185, 7194, 7202, 7210, 7217, 7224, 7230, 7236, 7242, 7247, 7252, 7257, 7261, 7265, 7269, 7273, 7276, 7279, 7282, 7285 },
+    { 7288, 7340, 7400, 7441, 7490, 7584, 7680, 7737, 7830, 7888, 7928, 7993, 8075, 8138, 8177, 8241, 8305, 8365, 8429, 8475, 8539, 8580, 8644, 8689, 8741, 8784, 8841, 8895, 8937, 8977, 9025, 9072, 9112, 9156, 9199, 9239, 9272, 9308, 9342, 9373, 9403, 9431, 9458, 9483, 9507, 9529, 9550, 9570, 9589, 9607, 9624, 9640, 9655, 9669, 9682, 9694, 9706, 9717, 9727, 9737, 9746, 9755, 9763, 9771, 9778, 9785, 9791, 9797, 9803, 9808, 9813, 9818, 9822, 9826, 9830, 9834, 9837, 9840, 9843, 9846 },
+    { 9849, 9906, 9975, 10022, 10076, 10172, 10268, 10334, 10430, 10496, 10542, 10616, 10705, 10769, 10814, 10878, 10942, 11006, 11070, 11121, 11185, 11231, 11295, 11344, 11399, 11445, 11503, 11559, 11604, 11647, 11697, 11744, 11786, 11829, 11871, 11910, 11943, 11979, 12012, 12041, 12070, 12098, 12125, 12150, 12172, 12194, 12215, 12235, 12254, 12272, 12289, 12305, 12320, 12334, 12347, 12359, 12371, 12382, 12392, 12402, 12411, 12420, 12428, 12436, 12443, 12450, 12456, 12462, 12468, 12473, 12478, 12483, 12487, 12491, 12495, 12499, 12502, 12505, 12508, 12511 },
+    { 12514, 12567, 12627, 12670, 12719, 12804, 12900, 12957, 13040, 13096, 13136, 13198, 13272, 13332, 13370, 13434, 13493, 13547, 13609, 13652, 13715, 13755, 13814, 13856, 13902, 13942, 13990, 14037, 14075, 14111, 14154, 14196, 14233, 14271, 14308, 14345, 14375, 14411, 14443, 14471, 14499, 14527, 14554, 14577, 14599, 14621, 14642, 14662, 14681, 14699, 14716, 14732, 14747, 14761, 14774, 14786, 14798, 14809, 14819, 14829, 14838, 14847, 14855, 14863, 14870, 14877, 14883, 14889, 14895, 14900, 14905, 14910, 14914, 14918, 14922, 14926, 14929, 14932, 14935, 14938 },
+    { 14941, 14962, 14981, 15000, 15021, 15042, 15066, 15086, 15109, 15127, 15144, 15163, 15185, 15208, 15226, 15247, 15268, 15286, 15306, 15325, 15348, 15367, 15389, 15410, 15429, 15448, 15466, 15486, 15505, 15522, 15541, 15562, 15580, 15597, 15616, 15635, 15651, 15672, 15690, 15706, 15722, 15739, 15755, 15769, 15784, 15799, 15813, 15828, 15842, 15857, 15871, 15885, 15896, 15907, 15918, 15929, 15940, 15950, 15960, 15970, 15979, 15988, 15996, 16004, 16011, 16017, 16023, 16029, 16035, 16040, 16045, 16050, 16054, 16058, 16062, 16066, 16069, 16072, 16075, 16078 },
+    { 16081, 16134, 16196, 16239, 16289, 16385, 16481, 16544, 16640, 16706, 16749, 16824, 16920, 16984, 17028, 17092, 17156, 17220, 17284, 17336, 17400, 17447, 17511, 17563, 17625, 17674, 17738, 17802, 17852, 17901, 17955, 18006, 18054, 18099, 18142, 18182, 18220, 18256, 18290, 18322, 18352, 18380, 18407, 18432, 18456, 18478, 18499, 18519, 18538, 18556, 18573, 18589, 18604, 18618, 18631, 18643, 18655, 18666, 18676, 18686, 18695, 18704, 18712, 18720, 18727, 18734, 18740, 18746, 18752, 18757, 18762, 18767, 18771, 18775, 18779, 18783, 18786, 18789, 18792, 18795 },
+    { 18798, 18858, 18935, 18985, 19044, 19140, 19236, 19309, 19405, 19482, 19531, 19619, 19715, 19779, 19828, 19892, 19956, 20020, 20084, 20142, 20206, 20257, 20321, 20378, 20442, 20496, 20560, 20624, 20678, 20732, 20786, 20837, 20885, 20930, 20973, 21013, 21051, 21087, 21121, 21153, 21183, 21211, 21238, 21263, 21287, 21309, 21330, 21350, 21369, 21387, 21404, 21420, 21435, 21449, 21462, 21474, 21486, 21497, 21507, 21517, 21526, 21535, 21543, 21551, 21558, 21565, 21571, 21577, 21583, 21588, 21593, 21598, 21602, 21606, 21610, 21614, 21617, 21620, 21623, 21626 },
+};
+static const uint8_t FFP_K[FFP_V][FFP_N] = {
+    { 21, 19, 19, 19, 21, 21, 18, 19, 17, 16, 16, 18, 18, 15, 17, 16, 15, 16, 15, 17, 13, 15, 14, 13, 14, 12, 13, 14, 11, 12, 11, 10, 11, 12, 11, 10, 14, 11, 11, 9, 10, 11, 8, 9, 10, 8, 9, 9, 9, 8, 7, 8, 7, 7, 7, 7, 7, 7, 7, 7, 6, 6, 6, 5, 5, 5, 5, 5, 4, 4, 3, 3, 3, 4, 4, 3, 3, 3, 3, 3 },
+    { 39, 40, 33, 37, 53, 57, 40, 51, 40, 32, 43, 48, 44, 31, 44, 42, 39, 41, 35, 45, 31, 43, 35, 36, 32, 36, 37, 31, 31, 34, 34, 30, 32, 30, 31, 25, 30, 26, 22, 22, 22, 23, 20, 19, 18, 17, 17, 16, 16, 14, 14, 14, 13, 11, 11, 11, 11, 10, 10, 9, 9, 8, 8, 7, 7, 6, 6, 6, 5, 5, 5, 4, 4, 4, 4, 3, 3, 3, 3, 3 },
+    { 56, 67, 46, 53, 96, 96, 64, 96, 66, 45, 74, 89, 64, 45, 64, 64, 64, 64, 51, 64, 46, 64, 49, 57, 47, 63, 61, 47, 45, 54, 51, 48, 45, 43, 40, 38, 36, 34, 32, 30, 28, 27, 25, 24, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 12, 11, 10, 10, 9, 9, 8, 8, 7, 7, 6, 6, 6, 5, 5, 5, 4, 4, 4, 4, 3, 3, 3, 3, 3 },
+    { 48, 52, 39, 44, 64, 73, 46, 59, 43, 34, 46, 52, 46, 32, 44, 42, 36, 41, 32, 41, 30, 39, 32, 32, 30, 33, 33, 28, 25, 31, 31, 26, 27, 27, 27, 22, 28, 25, 22, 22, 21, 21, 19, 19, 18, 17, 16, 16, 17, 15, 14, 14, 14, 13, 12, 11, 11, 10, 10, 9, 9, 8, 8, 7, 7, 6, 6, 6, 5, 5, 5, 4, 4, 4, 4, 3, 3, 3, 3, 3 },
+    { 52, 60, 41, 49, 94, 96, 57, 93, 58, 40, 65, 82, 63, 39, 64, 64, 60, 64, 46, 64, 41, 64, 45, 52, 43, 57, 54, 42, 40, 48, 47, 40, 44, 43, 40, 33, 36, 34, 31, 30, 28, 27, 25, 24, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 12, 11, 10, 10, 9, 9, 8, 8, 7, 7, 6, 6, 6, 5, 5, 5, 4, 4, 4, 4, 3, 3, 3, 3, 3 },
+    { 57, 69, 47, 54, 96, 96, 66, 96, 66, 46, 74, 89, 64, 45, 64, 64, 64, 64, 51, 64, 46, 64, 49, 55, 46, 58, 56, 45, 43, 50, 47, 42, 43, 42, 39, 33, 36, 33, 29, 29, 28, 27, 25, 22, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 12, 11, 10, 10, 9, 9, 8, 8, 7, 7, 6, 6, 6, 5, 5, 5, 4, 4, 4, 4, 3, 3, 3, 3, 3 },
+    { 53, 60, 43, 49, 85, 96, 57, 83, 56, 40, 62, 74, 60, 38, 64, 59, 54, 62, 43, 63, 40, 59, 42, 46, 40, 48, 47, 38, 36, 43, 42, 37, 38, 37, 37, 30, 36, 32, 28, 28, 28, 27, 23, 22, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 12, 11, 10, 10, 9, 9, 8, 8, 7, 7, 6, 6, 6, 5, 5, 5, 4, 4, 4, 4, 3, 3, 3, 3, 3 },
+    { 21, 19, 19, 21, 21, 24, 20, 23, 18, 17, 19, 22, 23, 18, 21, 21, 18, 20, 19, 23, 19, 22, 21, 19, 19, 18, 20, 19, 17, 19, 21, 18, 17, 19, 19, 16, 21, 18, 16, 16, 17, 16, 14, 15, 15, 14, 15, 14, 15, 14, 14, 11, 11, 11, 11, 11, 10, 10, 10, 9, 9, 8, 8, 7, 6, 6, 6, 6, 5, 5, 5, 4, 4, 4, 4, 3, 3, 3, 3, 3 },
+    { 53, 62, 43, 50, 96, 96, 63, 96, 66, 43, 75, 96, 64, 44, 64, 64, 64, 64, 52, 64, 47, 64, 52, 62, 49, 64, 64, 50, 49, 54, 51, 48, 45, 43, 40, 38, 36, 34, 32, 30, 28, 27, 25, 24, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 12, 11, 10, 10, 9, 9, 8, 8, 7, 7, 6, 6, 6, 5, 5, 5, 4, 4, 4, 4, 3, 3, 3, 3, 3 },
+    { 60, 77, 50, 59, 96, 96, 73, 96, 77, 49, 88, 96, 64, 49, 64, 64, 64, 64, 58, 64, 51, 64, 57, 64, 54, 64, 64, 54, 54, 54, 51, 48, 45, 43, 40, 38, 36, 34, 32, 30, 28, 27, 25, 24, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 12, 11, 10, 10, 9, 9, 8, 8, 7, 7, 6, 6, 6, 5, 5, 5, 4, 4, 4, 4, 3, 3, 3, 3, 3 },
+};
+static const float FFP_REF[FFP_V][FFP_N] = {
+    { 0.0205807f, 0.0301165f, 0.0284319f, 0.0259417f, 0.0227091f, 0.0191753f, 0.0274922f, 0.0244361f, 0.0339366f, 0.0297256f, 0.0254367f, 0.0211982f, 0.0136061f, 0.0226604f, 0.0195211f, 0.0161272f, 0.0226715f, 0.0195491f, 0.0161209f, 0.0130856f, 0.0189861f, 0.0158172f, 0.0126314f, 0.0168646f, 0.00917362f, 0.0125383f, 0.0108881f, 0.0090558f, 0.0122309f, 0.010681f, 0.00893736f, 0.0116092f, 0.0107573f, 0.00915606f, 0.00751332f, 0.00946195f, 0.00441431f, 0.00662456f, 0.00857579f, 0.00754113f, 0.00636314f, 0.00518307f, 0.0074528f, 0.00655134f, 0.00579251f, 0.007007f, 0.00595656f, 0.00692639f, 0.00308783f, 0.00360002f, 0.00339869f, 0.00313453f, 0.00330729f, 0.00307525f, 0.00280267f, 0.00296156f, 0.00286998f, 0.00262065f, 0.0021146f, 0.0021795f, 0.00108971f, 0.00666209f, 0.00629738f, 0.00591583f, 0.00553581f, 0.00515877f, 0.00479387f, 0.00443705f, 0.00409505f, 0.00380673f, 0.00348282f, 0.00316778f, 0.00286267f, 0.000149296f, 0.000131911f, 0.000119413f, 0.00010733f, 9.42814e-05f, 8.21076e-05f, 7.24569e-05f },
+    { 0.0212317f, 0.0303647f, 0.0280525f, 0.0250858f, 0.0215471f, 0.017875f, 0.0252033f, 0.0220534f, 0.030165f, 0.0260534f, 0.0219903f, 0.0180895f, 0.0116786f, 0.0192306f, 0.0163861f, 0.0133876f, 0.01862f, 0.0158856f, 0.0129624f, 0.0104111f, 0.0149415f, 0.0123158f, 0.00972826f, 0.0128459f, 0.00678786f, 0.00917055f, 0.00787493f, 0.00648267f, 0.00867782f, 0.00751781f, 0.0062693f, 0.00813669f, 0.00756736f, 0.00649916f, 0.00541677f, 0.00697822f, 0.00352449f, 0.00539336f, 0.00715344f, 0.00647692f, 0.00565754f, 0.00479295f, 0.00720228f, 0.00663843f, 0.006189f, 0.00790361f, 0.0071209f, 0.00878937f, 0.00421214f, 0.00518358f, 0.00517007f, 0.00503767f, 0.00562501f, 0.00553684f, 0.00533992f, 0.00597515f, 0.00614671f, 0.00594442f, 0.0050866f, 0.00555952f, 0.00294633f, 0.0141474f, 0.0138739f, 0.0135349f, 0.0131594f, 0.0127497f, 0.0123223f, 0.011866f, 0.0114136f, 0.011053f, 0.0105479f, 0.00999889f, 0.00944196f, 0.000852282f, 0.000799494f, 0.000768881f, 0.000729013f, 0.000677448f, 0.000624802f, 0.000581373f },
+    { 0.0235667f, 0.0336997f, 0.0311283f, 0.0278315f, 0.0239013f, 0.0198235f, 0.027944f, 0.0244451f, 0.0334256f, 0.028859f, 0.0243479f, 0.0200186f, 0.0129223f, 0.0212624f, 0.0181001f, 0.0147726f, 0.0205188f, 0.0174777f, 0.0142343f, 0.011407f, 0.0163252f, 0.0134132f, 0.0105541f, 0.013877f, 0.00719792f, 0.00966072f, 0.00823354f, 0.00672094f, 0.00891444f, 0.0076414f, 0.00632048f, 0.00813953f, 0.00753101f, 0.00646556f, 0.00619142f, 0.00708932f, 0.0040387f, 0.00538909f, 0.00717841f, 0.00663573f, 0.00690097f, 0.00681525f, 0.00822821f, 0.00850439f, 0.00929823f, 0.0105033f, 0.00998506f, 0.0129893f, 0.00720707f, 0.00808502f, 0.00846236f, 0.00864765f, 0.0101167f, 0.0104241f, 0.0105126f, 0.0122771f, 0.0131875f, 0.013285f, 0.0118395f, 0.0134648f, 0.00741387f, 0.0310973f, 0.0316893f, 0.032122f, 0.032437f, 0.0326326f, 0.0327302f, 0.0326933f, 0.03264f, 0.0327634f, 0.0324246f, 0.031841f, 0.0311457f, 0.00338844f, 0.00328766f, 0.00326819f, 0.00319605f, 0.00306694f, 0.00291919f, 0.00279823f },
+    { 0.0186224f, 0.0271642f, 0.0256951f, 0.0236207f, 0.0209569f, 0.0180462f, 0.0265538f, 0.0243731f, 0.035205f, 0.032216f, 0.0289703f, 0.0254486f, 0.0154833f, 0.0270568f, 0.0244822f, 0.0212337f, 0.0312706f, 0.0281661f, 0.0241697f, 0.0203362f, 0.0304928f, 0.0261365f, 0.0214236f, 0.0293004f, 0.0157667f, 0.0220498f, 0.0195804f, 0.0166418f, 0.0229692f, 0.0204748f, 0.0175545f, 0.0233503f, 0.0221947f, 0.01939f, 0.016363f, 0.0212211f, 0.00803832f, 0.0123845f, 0.0164914f, 0.0149422f, 0.013011f, 0.0109508f, 0.0163027f, 0.0148455f, 0.0136388f, 0.0171375f, 0.0151664f, 0.0183716f, 0.00805811f, 0.00977405f, 0.00960751f, 0.00922601f, 0.0101494f, 0.00984565f, 0.00936285f, 0.0103286f, 0.010476f, 0.00999699f, 0.00844118f, 0.00911123f, 0.00476948f, 0.0195383f, 0.0190467f, 0.0184783f, 0.0178682f, 0.0172229f, 0.0165649f, 0.0158804f, 0.0152112f, 0.0146777f, 0.0139633f, 0.0132025f, 0.012444f, 0.00124639f, 0.00116705f, 0.0011215f, 0.00106294f, 0.000989056f, 0.000914422f, 0.000853517f },
+    { 0.0257296f, 0.0378993f, 0.0360399f, 0.0331467f, 0.0292749f, 0.0249593f, 0.036166f, 0.0325199f, 0.0457518f, 0.0406288f, 0.0353023f, 0.0299041f, 0.0186752f, 0.0315591f, 0.0276252f, 0.0232209f, 0.0332562f, 0.0292562f, 0.0246446f, 0.0204635f, 0.0304332f, 0.0260059f, 0.0213457f, 0.0293489f, 0.0157833f, 0.0223087f, 0.0200662f, 0.017298f, 0.0242385f, 0.0219394f, 0.0191105f, 0.0258116f, 0.0249086f, 0.0220679f, 0.0188747f, 0.0247813f, 0.00986861f, 0.0153054f, 0.0205007f, 0.0186685f, 0.0163241f, 0.0137866f, 0.0205854f, 0.0187898f, 0.0173007f, 0.0217806f, 0.0193143f, 0.0234471f, 0.0104635f, 0.012717f, 0.0125355f, 0.0120826f, 0.0133572f, 0.0130389f, 0.0124964f, 0.0139135f, 0.0142749f, 0.0137993f, 0.0118297f, 0.01299f, 0.00693036f, 0.0294505f, 0.0292289f, 0.0289326f, 0.0286049f, 0.0282506f, 0.0278942f, 0.027505f, 0.0271744f, 0.0270746f, 0.0266642f, 0.0261294f, 0.0255727f, 0.00276374f, 0.00270385f, 0.00271634f, 0.00269064f, 0.00262075f, 0.002537f, 0.00247787f },
+    { 0.0222373f, 0.0317758f, 0.0293279f, 0.0261991f, 0.0224781f, 0.018624f, 0.0262255f, 0.0229161f, 0.0312982f, 0.0269914f, 0.0227464f, 0.0186826f, 0.0122171f, 0.0200777f, 0.0170678f, 0.0139267f, 0.0193401f, 0.0164821f, 0.0134437f, 0.0108039f, 0.015534f, 0.0128519f, 0.0102163f, 0.0136278f, 0.00701901f, 0.00966222f, 0.00851472f, 0.00724566f, 0.0101091f, 0.00918151f, 0.0081243f, 0.0112295f, 0.0111884f, 0.0102954f, 0.00990367f, 0.0126758f, 0.00591353f, 0.00862576f, 0.0120401f, 0.0114513f, 0.010477f, 0.00926514f, 0.0144875f, 0.0138378f, 0.01334f, 0.0175379f, 0.016233f, 0.0205231f, 0.00945373f, 0.0119045f, 0.0121405f, 0.0120808f, 0.0137636f, 0.01382f, 0.0135959f, 0.015506f, 0.0162746f, 0.016052f, 0.014019f, 0.0156501f, 0.00847133f, 0.0350736f, 0.0352711f, 0.0353225f, 0.035277f, 0.0351381f, 0.0349332f, 0.0346238f, 0.034328f, 0.0342578f, 0.0337327f, 0.0329877f, 0.0321543f, 0.00347206f, 0.0033609f, 0.00333423f, 0.00325472f, 0.00311735f, 0.00296092f, 0.00283119f },
+    { 0.0301228f, 0.0442742f, 0.0420015f, 0.0385306f, 0.033935f, 0.0288456f, 0.0416614f, 0.037332f, 0.0523226f, 0.046282f, 0.0400443f, 0.0337723f, 0.0213747f, 0.0359677f, 0.03135f, 0.0262237f, 0.0373772f, 0.0327206f, 0.0274265f, 0.0226611f, 0.0335335f, 0.028519f, 0.0232993f, 0.0318958f, 0.0170516f, 0.0240079f, 0.0215228f, 0.0185048f, 0.0258799f, 0.0234002f, 0.020376f, 0.027537f, 0.0266144f, 0.0236364f, 0.0202857f, 0.0267494f, 0.0108677f, 0.0169213f, 0.0227764f, 0.0208605f, 0.0183613f, 0.0156218f, 0.0235145f, 0.0216498f, 0.0201232f, 0.0255781f, 0.0229128f, 0.0281f, 0.0126882f, 0.0155687f, 0.0154939f, 0.0150728f, 0.0168111f, 0.0165493f, 0.0159859f, 0.0179247f, 0.0185097f, 0.0179905f, 0.0154936f, 0.0170735f, 0.00913051f, 0.0387886f, 0.0385461f, 0.0381633f, 0.0376931f, 0.0371415f, 0.0365408f, 0.0358509f, 0.0351843f, 0.0347741f, 0.0339117f, 0.0328558f, 0.0317375f, 0.00332323f, 0.0031935f, 0.0031467f, 0.00305254f, 0.00290721f, 0.00274796f, 0.00261739f },
+    { 0.0255776f, 0.036632f, 0.0338955f, 0.0303641f, 0.0261327f, 0.0217267f, 0.0307084f, 0.0269435f, 0.0369672f, 0.0320349f, 0.0271415f, 0.0224194f, 0.0143108f, 0.0236614f, 0.020262f, 0.0166304f, 0.0232575f, 0.0199615f, 0.0163932f, 0.0132584f, 0.0191753f, 0.0159309f, 0.0126914f, 0.0169094f, 0.00912858f, 0.0124598f, 0.0108083f, 0.00898257f, 0.0121262f, 0.0105871f, 0.00885972f, 0.0115125f, 0.0106747f, 0.00909431f, 0.00747206f, 0.00942502f, 0.00443961f, 0.00667458f, 0.00865874f, 0.00763278f, 0.00645909f, 0.0052785f, 0.00761883f, 0.00672524f, 0.00597574f, 0.00726728f, 0.00621572f, 0.00727735f, 0.00331979f, 0.00390194f, 0.00371575f, 0.00345898f, 0.00368876f, 0.00346961f, 0.00320061f, 0.00342916f, 0.00337529f, 0.00313227f, 0.00257333f, 0.00270371f, 0.00138061f, 0.00838549f, 0.00805965f, 0.00770793f, 0.00735265f, 0.00699402f, 0.00664258f, 0.00629165f, 0.00595498f, 0.00568212f, 0.00534573f, 0.0050032f, 0.00466574f, 0.000289974f, 0.000268399f, 0.00025515f, 0.000240711f, 0.000222133f, 0.000203887f, 0.000189822f },
+    { 0.0248863f, 0.0355675f, 0.0328329f, 0.0293351f, 0.0251727f, 0.0208593f, 0.0293743f, 0.0256672f, 0.0350505f, 0.0302183f, 0.0254523f, 0.0208879f, 0.0135549f, 0.0222628f, 0.0189164f, 0.0154025f, 0.0213417f, 0.0181296f, 0.0147212f, 0.0117584f, 0.0167659f, 0.0137203f, 0.0107473f, 0.014062f, 0.00729401f, 0.00972929f, 0.00823673f, 0.00667734f, 0.00879511f, 0.00749098f, 0.0061585f, 0.00789665f, 0.00729073f, 0.00626421f, 0.00595389f, 0.00694078f, 0.00367541f, 0.00550199f, 0.00741273f, 0.00686581f, 0.00620407f, 0.00604271f, 0.00844133f, 0.00809143f, 0.00794399f, 0.0104529f, 0.00980405f, 0.0125743f, 0.00604572f, 0.00769094f, 0.00792765f, 0.00797473f, 0.00918699f, 0.00932621f, 0.00927307f, 0.0106874f, 0.0113361f, 0.0112924f, 0.00996031f, 0.0112263f, 0.00613426f, 0.0262047f, 0.0264828f, 0.0266645f, 0.0267888f, 0.0268579f, 0.0268924f, 0.0268632f, 0.02687f, 0.0270701f, 0.0269403f, 0.0266509f, 0.0263116f, 0.00290849f, 0.00286313f, 0.00289221f, 0.00287865f, 0.00281623f, 0.00273691f, 0.00268226f },
+    { 0.0246231f, 0.0351902f, 0.0324834f, 0.0290213f, 0.024902f, 0.0206335f, 0.0290542f, 0.0253852f, 0.0346616f, 0.0298792f, 0.0251627f, 0.0206465f, 0.0134217f, 0.0220351f, 0.0187118f, 0.0152291f, 0.0210871f, 0.0178989f, 0.0145201f, 0.0115848f, 0.0164949f, 0.0134766f, 0.0105354f, 0.0137535f, 0.00705592f, 0.00937734f, 0.00790535f, 0.00637857f, 0.00835962f, 0.00708061f, 0.00580272f, 0.00742871f, 0.00687524f, 0.00739161f, 0.00770204f, 0.0079136f, 0.00520349f, 0.00666818f, 0.00720222f, 0.00822476f, 0.00872883f, 0.00867485f, 0.00974929f, 0.0109566f, 0.0120522f, 0.0123958f, 0.013092f, 0.0157569f, 0.00953443f, 0.0107793f, 0.0112783f, 0.0116075f, 0.0126981f, 0.0131282f, 0.0133355f, 0.0156799f, 0.0169598f, 0.0172011f, 0.015437f, 0.0176828f, 0.00980801f, 0.0400666f, 0.0412263f, 0.042213f, 0.0430785f, 0.0438221f, 0.044469f, 0.0449695f, 0.0455045f, 0.0463179f, 0.0465432f, 0.0464444f, 0.0462139f, 0.00523681f, 0.00517914f, 0.00525343f, 0.0052478f, 0.00515149f, 0.00502146f, 0.00493396f },
+};
+static const uint8_t FFP_AMP[21629] = {
+    0, 11, 29, 58, 50, 52, 64, 75, 70, 73, 84, 86, 85, 89, 96, 95, 95, 101, 105, 103, 106, 0, 20, 53, 42, 60, 64, 65, 81, 75, 83, 88,
+    87, 97, 94, 99, 102, 101, 109, 106, 0, 17, 53, 46, 52, 72, 67, 71, 85, 80, 86, 94, 91, 97, 101, 100, 107, 108, 108, 0, 15, 39, 55, 50,
+    61, 75, 70, 75, 86, 84, 86, 95, 95, 96, 103, 104, 104, 109, 0, 13, 32, 58, 54, 56, 67, 77, 74, 77, 86, 88, 87, 92, 98, 97, 99, 104,
+    107, 104, 108, 0, 12, 27, 46, 61, 57, 60, 69, 79, 78, 78, 84, 91, 91, 92, 95, 101, 102, 102, 105, 110, 0, 17, 44, 55, 53, 65, 76, 72,
+    80, 89, 86, 90, 99, 96, 100, 107, 105, 107, 0, 15, 35, 62, 55, 59, 72, 78, 75, 81, 91, 89, 90, 97, 101, 99, 103, 109, 109, 0, 23, 62,
+    48, 62, 72, 70, 85, 82, 87, 96, 93, 102, 101, 103, 255, 109, 0, 20, 52, 53, 55, 74, 74, 75, 88, 87, 89, 100, 98, 101, 255, 108, 0, 17,
+    40, 62, 55, 63, 79, 77, 77, 88, 92, 90, 97, 103, 103, 105, 0, 16, 33, 57, 61, 59, 67, 80, 81, 80, 87, 95, 94, 95, 100, 107, 106, 108,
+    0, 15, 28, 43, 60, 66, 65, 68, 76, 85, 86, 86, 89, 95, 101, 101, 102, 106, 0, 19, 44, 63, 57, 66, 84, 78, 81, 94, 94, 94, 103, 107,
+    105, 0, 17, 36, 64, 61, 61, 71, 85, 82, 83, 92, 99, 95, 99, 107, 108, 107, 0, 16, 31, 50, 69, 64, 65, 74, 86, 87, 86, 90, 99, 102,
+    100, 103, 0, 21, 50, 59, 57, 71, 83, 77, 86, 95, 92, 98, 106, 104, 107, 0, 19, 40, 69, 59, 63, 78, 84, 81, 87, 98, 96, 97, 106, 109,
+    108, 0, 17, 33, 56, 67, 63, 68, 80, 88, 85, 89, 97, 104, 102, 104, 0, 16, 29, 45, 65, 68, 66, 71, 80, 90, 90, 91, 94, 101, 106, 106,
+    107, 0, 19, 41, 70, 59, 64, 80, 85, 83, 91, 101, 99, 102, 0, 17, 34, 57, 67, 63, 69, 82, 89, 86, 90, 100, 104, 103, 107, 0, 16, 30,
+    46, 66, 69, 68, 73, 82, 93, 92, 93, 98, 106, 0, 20, 43, 68, 59, 66, 84, 84, 84, 95, 103, 99, 105, 0, 17, 34, 56, 70, 65, 70, 82,
+    92, 90, 93, 101, 255, 109, 0, 22, 52, 59, 59, 75, 84, 81, 92, 100, 98, 105, 0, 19, 42, 71, 60, 66, 83, 87, 85, 94, 105, 102, 106, 0,
+    18, 35, 59, 68, 65, 72, 86, 93, 91, 96, 107, 255, 110, 0, 23, 62, 56, 61, 85, 81, 85, 101, 99, 103, 0, 21, 47, 65, 60, 71, 90, 85,
+    90, 104, 103, 105, 0, 19, 39, 69, 64, 66, 78, 94, 90, 94, 104, 0, 25, 73, 54, 66, 89, 80, 92, 101, 99, 0, 22, 55, 59, 62, 80, 87,
+    86, 100, 105, 104, 0, 20, 44, 71, 63, 70, 89, 91, 91, 103, 255, 109, 0, 18, 37, 63, 70, 69, 77, 93, 98, 98, 104, 0, 24, 64, 58, 65,
+    89, 85, 90, 108, 105, 0, 15, 28, 41, 56, 73, 79, 79, 82, 90, 97, 107, 109, 109, 0, 18, 38, 66, 68, 69, 79, 95, 96, 97, 106, 0, 24,
+    63, 58, 65, 89, 86, 90, 108, 105, 108, 0, 21, 48, 67, 64, 76, 95, 91, 96, 0, 19, 40, 71, 68, 71, 84, 99, 97, 101, 0, 18, 35, 57,
+    77, 74, 78, 89, 104, 104, 107, 0, 24, 62, 61, 67, 90, 90, 94, 0, 22, 49, 71, 67, 79, 100, 96, 101, 0, 20, 41, 72, 72, 75, 87, 105,
+    102, 108, 0, 25, 67, 62, 70, 95, 92, 98, 0, 23, 52, 71, 69, 83, 103, 99, 106, 0, 31, 63, 60, 86, 87, 95, 255, 109, 0, 19, 36, 57,
+    83, 82, 84, 94, 109, 0, 21, 44, 78, 75, 78, 94, 108, 0, 21, 43, 75, 77, 80, 93, 0, 21, 42, 71, 80, 82, 92, 109, 0, 22, 46, 81,
+    78, 83, 99, 0, 22, 46, 79, 80, 84, 99, 0, 22, 45, 75, 84, 86, 98, 0, 23, 48, 85, 81, 87, 104, 0, 23, 48, 83, 84, 88, 104, 0,
+    23, 47, 79, 86, 91, 105, 0, 23, 44, 68, 95, 96, 102, 0, 24, 47, 76, 95, 94, 105, 0, 22, 42, 62, 85, 101, 0, 54, 52, 81, 89, 106,
+    0, 55, 53, 83, 92, 110, 0, 55, 54, 85, 94, 0, 56, 56, 86, 97, 0, 57, 57, 88, 100, 0, 58, 58, 91, 104, 0, 59, 60, 93, 107, 0,
+    59, 61, 95, 0, 60, 63, 98, 0, 69, 64, 0, 73, 66, 0, 67, 69, 0, 28, 54, 80, 0, 29, 56, 86, 0, 30, 57, 0, 30, 62, 0, 32,
+    62, 0, 33, 68, 0, 35, 75, 0, 14, 34, 64, 57, 58, 69, 79, 72, 73, 81, 82, 77, 80, 87, 84, 82, 87, 89, 86, 88, 93, 92, 91, 94,
+    97, 95, 96, 99, 100, 99, 101, 104, 103, 103, 106, 108, 107, 110, 0, 23, 58, 48, 66, 70, 70, 84, 76, 81, 84, 80, 88, 83, 87, 89, 86, 92,
+    89, 92, 93, 92, 96, 94, 96, 98, 96, 101, 99, 101, 102, 101, 105, 104, 105, 107, 106, 109, 108, 110, 0, 20, 57, 52, 58, 77, 70, 73, 83, 76,
+    80, 85, 80, 85, 87, 85, 90, 90, 89, 94, 93, 93, 98, 96, 98, 102, 100, 103, 105, 104, 108, 108, 109, 0, 18, 44, 60, 56, 65, 77, 70, 72,
+    81, 76, 76, 83, 81, 80, 86, 86, 84, 89, 90, 88, 92, 94, 92, 95, 98, 96, 98, 101, 100, 101, 105, 104, 105, 108, 108, 108, 0, 16, 36, 63,
+    59, 59, 67, 75, 69, 70, 76, 77, 73, 76, 81, 79, 78, 83, 84, 82, 84, 87, 87, 86, 89, 91, 89, 90, 93, 93, 92, 94, 96, 96, 96, 99,
+    98, 98, 100, 102, 101, 102, 104, 104, 104, 105, 107, 106, 107, 109, 109, 109, 109, 0, 15, 31, 51, 65, 59, 59, 65, 72, 69, 67, 71, 76, 74, 73,
+    75, 79, 79, 77, 79, 83, 83, 82, 83, 86, 87, 86, 87, 89, 91, 89, 90, 93, 94, 93, 94, 95, 97, 96, 97, 98, 100, 100, 99, 101, 103, 102,
+    102, 103, 105, 106, 105, 106, 108, 108, 107, 109, 0, 20, 48, 59, 56, 66, 74, 67, 71, 78, 73, 75, 82, 78, 79, 85, 82, 83, 88, 86, 86, 91,
+    90, 90, 94, 94, 93, 97, 97, 97, 100, 101, 101, 104, 104, 104, 107, 107, 107, 109, 0, 18, 39, 66, 58, 58, 68, 71, 66, 69, 76, 73, 72, 77,
+    79, 76, 78, 83, 81, 81, 85, 86, 85, 87, 90, 88, 88, 92, 92, 91, 93, 96, 95, 95, 98, 99, 98, 100, 101, 101, 101, 104, 103, 103, 105, 107,
+    106, 107, 109, 109, 109, 0, 26, 66, 51, 64, 71, 64, 77, 71, 73, 80, 74, 81, 80, 79, 86, 82, 86, 88, 86, 92, 89, 91, 94, 92, 97, 96,
+    97, 100, 98, 102, 102, 102, 105, 104, 107, 108, 108, 255, 109, 0, 22, 56, 56, 56, 71, 67, 65, 75, 72, 71, 80, 77, 77, 84, 81, 83, 88, 86,
+    88, 93, 91, 94, 97, 96, 99, 102, 101, 104, 106, 106, 110, 0, 20, 44, 64, 54, 58, 70, 65, 63, 71, 72, 69, 73, 78, 74, 76, 82, 80, 80,
+    85, 85, 84, 87, 89, 88, 90, 93, 92, 93, 97, 96, 96, 100, 100, 99, 102, 104, 103, 104, 107, 107, 107, 110, 0, 18, 36, 59, 58, 53, 57, 67,
+    64, 62, 66, 72, 69, 69, 73, 77, 74, 75, 79, 81, 79, 81, 85, 85, 84, 86, 89, 89, 89, 91, 93, 93, 93, 96, 97, 96, 97, 100, 100, 100,
+    102, 104, 104, 104, 106, 107, 107, 107, 0, 17, 31, 44, 59, 61, 56, 57, 62, 68, 68, 65, 67, 72, 75, 74, 74, 76, 80, 82, 81, 81, 84, 87,
+    88, 87, 88, 91, 93, 93, 94, 96, 98, 98, 99, 99, 102, 104, 105, 105, 105, 108, 109, 109, 0, 22, 47, 64, 54, 59, 74, 65, 65, 76, 74, 72,
+    79, 82, 78, 83, 88, 85, 87, 93, 91, 91, 97, 97, 97, 102, 103, 103, 106, 109, 108, 0, 20, 39, 64, 57, 53, 59, 71, 64, 63, 70, 75, 70,
+    72, 78, 79, 76, 79, 85, 83, 82, 86, 89, 87, 88, 93, 93, 92, 94, 97, 97, 96, 99, 101, 100, 101, 104, 105, 104, 106, 108, 108, 108, 110, 0,
+    18, 33, 49, 63, 54, 52, 58, 67, 66, 62, 65, 72, 74, 71, 72, 77, 80, 78, 79, 82, 86, 85, 85, 87, 91, 91, 90, 93, 96, 97, 96, 97,
+    100, 102, 101, 102, 104, 107, 107, 106, 109, 0, 23, 51, 56, 50, 60, 68, 59, 66, 74, 67, 71, 79, 74, 76, 83, 80, 81, 87, 85, 86, 91, 90,
+    90, 95, 94, 95, 99, 98, 98, 102, 102, 102, 106, 106, 106, 109, 255, 109, 0, 21, 40, 66, 50, 51, 62, 65, 59, 63, 72, 69, 68, 75, 77, 74,
+    77, 83, 81, 81, 86, 87, 85, 88, 92, 90, 91, 95, 96, 95, 97, 100, 99, 100, 103, 103, 103, 105, 108, 106, 108, 0, 19, 33, 51, 57, 49, 50,
+    60, 65, 60, 61, 68, 73, 70, 71, 76, 80, 78, 79, 84, 87, 85, 87, 91, 93, 93, 94, 98, 100, 100, 101, 105, 107, 107, 109, 0, 17, 28, 38,
+    53, 53, 47, 49, 55, 63, 61, 59, 62, 68, 71, 69, 69, 73, 77, 78, 77, 78, 82, 85, 84, 84, 86, 89, 91, 91, 91, 94, 96, 97, 97, 98,
+    101, 102, 102, 102, 105, 107, 108, 107, 108, 0, 21, 39, 62, 46, 47, 60, 62, 57, 63, 71, 67, 68, 76, 77, 75, 80, 85, 82, 84, 90, 90, 90,
+    95, 98, 96, 99, 104, 104, 104, 109, 0, 18, 31, 48, 52, 44, 47, 57, 61, 57, 58, 66, 69, 66, 68, 74, 76, 74, 75, 81, 82, 80, 83, 87,
+    88, 87, 89, 92, 93, 92, 94, 98, 98, 98, 100, 103, 103, 102, 105, 107, 108, 108, 110, 0, 17, 25, 35, 50, 49, 44, 47, 54, 62, 60, 58, 62,
+    68, 71, 70, 70, 75, 80, 80, 80, 82, 86, 89, 89, 90, 93, 97, 98, 98, 100, 104, 107, 108, 108, 0, 20, 37, 56, 41, 45, 59, 56, 54, 62,
+    67, 63, 67, 75, 72, 72, 79, 80, 78, 83, 87, 85, 87, 92, 91, 92, 97, 97, 97, 100, 103, 103, 104, 109, 108, 109, 0, 17, 26, 42, 51, 42,
+    44, 53, 61, 56, 57, 63, 70, 67, 67, 73, 78, 77, 77, 82, 87, 86, 86, 91, 94, 94, 95, 99, 102, 103, 103, 109, 0, 20, 43, 44, 38, 50,
+    57, 50, 58, 65, 60, 66, 72, 68, 72, 78, 75, 78, 84, 81, 84, 89, 87, 89, 93, 92, 94, 99, 97, 99, 103, 101, 103, 107, 106, 108, 0, 17,
+    31, 54, 38, 40, 54, 55, 51, 57, 66, 62, 63, 71, 72, 70, 75, 80, 77, 80, 85, 85, 85, 90, 92, 90, 93, 97, 97, 98, 102, 103, 102, 106,
+    107, 108, 109, 0, 14, 23, 41, 45, 38, 42, 53, 57, 53, 56, 64, 67, 65, 67, 75, 76, 75, 78, 84, 85, 85, 88, 93, 94, 93, 97, 101, 103,
+    102, 106, 0, 19, 48, 36, 37, 56, 49, 50, 64, 58, 61, 72, 67, 70, 78, 74, 79, 85, 82, 87, 91, 89, 94, 96, 96, 102, 102, 103, 109, 108,
+    109, 0, 15, 32, 43, 34, 41, 57, 48, 51, 63, 60, 60, 69, 70, 68, 74, 78, 75, 80, 85, 82, 85, 91, 89, 91, 96, 96, 96, 101, 102, 102,
+    106, 108, 108, 0, 12, 22, 46, 37, 35, 44, 56, 50, 51, 60, 64, 61, 64, 71, 72, 71, 76, 81, 79, 81, 86, 88, 87, 90, 95, 95, 95, 99,
+    103, 102, 103, 109, 110, 0, 17, 55, 30, 37, 55, 44, 53, 60, 55, 67, 65, 66, 76, 72, 76, 82, 79, 86, 87, 87, 94, 93, 95, 100, 98, 104,
+    106, 105, 110, 0, 13, 37, 34, 32, 47, 49, 46, 57, 60, 57, 66, 69, 66, 74, 77, 75, 81, 83, 82, 88, 90, 89, 95, 97, 96, 101, 102, 103,
+    107, 109, 109, 0, 9, 24, 45, 32, 35, 51, 50, 48, 56, 63, 59, 63, 72, 70, 71, 78, 80, 78, 83, 88, 86, 89, 95, 95, 95, 101, 102, 103,
+    105, 0, 6, 16, 35, 38, 33, 38, 51, 53, 50, 54, 64, 65, 63, 67, 75, 75, 74, 79, 85, 85, 85, 89, 94, 94, 94, 100, 102, 103, 105, 108,
+    0, 11, 42, 30, 32, 53, 45, 48, 63, 57, 61, 72, 67, 72, 80, 77, 83, 88, 86, 93, 96, 95, 102, 103, 105, 0, 6, 11, 19, 30, 43, 46,
+    43, 45, 50, 58, 64, 64, 64, 66, 72, 77, 80, 80, 81, 85, 90, 93, 94, 95, 98, 102, 106, 108, 109, 0, 9, 20, 43, 41, 38, 46, 59, 57,
+    56, 64, 72, 70, 71, 78, 83, 82, 85, 91, 94, 94, 97, 103, 104, 104, 110, 0, 13, 44, 34, 37, 57, 51, 53, 69, 64, 67, 79, 75, 79, 88,
+    85, 90, 97, 95, 101, 105, 106, 0, 10, 29, 43, 35, 44, 61, 54, 57, 70, 68, 69, 78, 81, 80, 87, 92, 90, 95, 102, 100, 105, 0, 8, 21,
+    46, 39, 39, 49, 62, 58, 59, 69, 75, 72, 77, 86, 87, 87, 93, 100, 99, 101, 108, 0, 6, 15, 31, 48, 41, 43, 51, 63, 63, 62, 68, 77,
+    80, 79, 83, 90, 95, 95, 98, 105, 255, 110, 0, 12, 42, 35, 37, 57, 55, 56, 71, 69, 70, 83, 81, 84, 94, 93, 97, 106, 105, 110, 0, 9,
+    28, 45, 37, 45, 63, 58, 61, 74, 75, 75, 84, 90, 89, 96, 103, 104, 107, 0, 7, 21, 46, 42, 41, 51, 66, 62, 64, 73, 81, 79, 83, 92,
+    96, 96, 101, 0, 12, 46, 36, 40, 62, 56, 60, 76, 71, 76, 88, 85, 91, 100, 99, 108, 0, 10, 31, 45, 39, 49, 67, 60, 65, 79, 78, 80,
+    91, 94, 95, 105, 109, 0, 18, 42, 34, 56, 54, 59, 76, 69, 83, 83, 87, 99, 96, 108, 110, 0, 7, 17, 33, 54, 50, 51, 59, 71, 77, 77,
+    81, 90, 99, 100, 104, 0, 9, 25, 54, 47, 48, 60, 75, 71, 75, 87, 94, 94, 100, 0, 9, 24, 51, 49, 49, 60, 76, 75, 77, 88, 98, 99,
+    102, 0, 9, 23, 47, 52, 50, 59, 74, 79, 79, 87, 100, 103, 105, 0, 10, 27, 57, 50, 52, 65, 81, 78, 83, 96, 104, 106, 0, 10, 26, 55,
+    52, 53, 65, 82, 82, 85, 98, 0, 10, 25, 51, 56, 55, 64, 81, 86, 88, 98, 0, 11, 29, 61, 53, 56, 71, 88, 86, 92, 107, 0, 11, 29,
+    59, 56, 58, 71, 90, 89, 95, 109, 0, 11, 28, 56, 59, 60, 71, 90, 94, 99, 0, 10, 25, 44, 67, 65, 70, 82, 100, 107, 0, 12, 28, 52,
+    67, 65, 74, 91, 106, 0, 10, 23, 38, 58, 74, 77, 84, 95, 0, 46, 38, 63, 67, 81, 97, 103, 0, 46, 39, 64, 69, 84, 100, 107, 0, 47,
+    40, 66, 72, 87, 105, 0, 47, 41, 67, 74, 90, 110, 0, 48, 42, 69, 77, 94, 0, 49, 43, 71, 80, 98, 0, 50, 45, 73, 83, 102, 0, 50,
+    46, 75, 87, 0, 50, 48, 77, 91, 0, 59, 49, 92, 91, 0, 63, 50, 98, 0, 57, 52, 95, 0, 16, 34, 55, 0, 17, 36, 58, 0, 18, 39,
+    0, 19, 41, 0, 20, 44, 0, 22, 47, 0, 23, 50, 0, 14, 34, 65, 58, 59, 70, 79, 70, 70, 77, 76, 70, 73, 78, 74, 73, 77, 78, 75,
+    76, 80, 79, 77, 80, 82, 80, 81, 84, 84, 83, 85, 88, 86, 86, 89, 90, 89, 91, 93, 93, 93, 95, 97, 96, 97, 100, 100, 100, 102, 104, 104,
+    105, 107, 108, 109, 0, 23, 58, 49, 67, 71, 70, 83, 73, 77, 78, 74, 81, 75, 77, 79, 76, 81, 77, 79, 81, 78, 83, 80, 82, 83, 81, 85,
+    83, 85, 86, 84, 88, 86, 87, 89, 88, 91, 89, 91, 92, 91, 93, 92, 94, 95, 94, 97, 96, 97, 99, 98, 100, 100, 101, 102, 101, 104, 103, 104,
+    106, 105, 107, 107, 108, 109, 109, 0, 20, 58, 52, 59, 78, 70, 71, 80, 71, 73, 78, 72, 76, 78, 74, 79, 78, 77, 82, 80, 80, 84, 82, 83,
+    86, 84, 87, 89, 87, 91, 91, 91, 94, 94, 95, 98, 97, 99, 102, 101, 104, 105, 106, 109, 110, 0, 18, 44, 61, 57, 65, 76, 67, 68, 75, 69,
+    69, 74, 72, 70, 75, 74, 72, 76, 77, 74, 77, 79, 77, 79, 82, 80, 81, 84, 83, 84, 87, 86, 86, 89, 89, 89, 92, 92, 92, 95, 96, 96,
+    98, 99, 99, 101, 102, 103, 105, 107, 107, 108, 0, 16, 37, 64, 60, 59, 65, 71, 64, 63, 69, 68, 64, 66, 70, 67, 66, 70, 71, 68, 69, 72,
+    71, 70, 73, 74, 72, 73, 75, 75, 74, 76, 77, 76, 77, 79, 79, 78, 79, 81, 80, 80, 82, 83, 82, 83, 84, 84, 84, 85, 86, 86, 86, 88,
+    87, 87, 89, 89, 89, 89, 91, 91, 91, 91, 93, 92, 93, 94, 94, 94, 95, 96, 96, 96, 97, 98, 98, 98, 99, 99, 99, 100, 101, 101, 101, 103,
+    103, 103, 103, 104, 104, 105, 106, 106, 106, 107, 0, 15, 32, 52, 66, 59, 57, 61, 66, 62, 59, 61, 66, 63, 61, 63, 66, 65, 63, 65, 68, 68,
+    66, 67, 69, 70, 68, 69, 71, 72, 71, 71, 73, 74, 73, 73, 75, 76, 75, 75, 77, 78, 77, 77, 79, 80, 79, 79, 80, 82, 82, 81, 82, 84,
+    83, 83, 84, 85, 85, 85, 86, 87, 87, 86, 87, 89, 89, 89, 89, 90, 91, 90, 91, 92, 92, 92, 92, 94, 94, 94, 94, 95, 96, 95, 96, 97,
+    97, 97, 97, 98, 99, 99, 99, 100, 100, 100, 0, 20, 49, 60, 56, 65, 71, 62, 65, 71, 64, 65, 71, 66, 67, 72, 68, 69, 73, 71, 71, 75,
+    73, 73, 77, 76, 75, 79, 78, 78, 81, 81, 80, 83, 83, 83, 85, 86, 85, 88, 89, 88, 90, 91, 91, 92, 94, 93, 95, 97, 96, 97, 99, 99,
+    100, 102, 101, 103, 105, 104, 106, 108, 108, 109, 0, 18, 40, 67, 57, 56, 64, 66, 58, 60, 67, 62, 60, 65, 66, 63, 64, 68, 66, 65, 69, 69,
+    67, 69, 72, 70, 70, 73, 73, 72, 74, 75, 74, 74, 77, 77, 76, 78, 79, 78, 79, 81, 81, 80, 82, 83, 82, 83, 85, 84, 84, 86, 86, 86,
+    87, 88, 88, 88, 89, 90, 89, 90, 92, 92, 91, 93, 93, 93, 94, 95, 94, 95, 96, 97, 96, 97, 98, 98, 98, 100, 100, 100, 101, 101, 101, 102,
+    103, 103, 103, 104, 105, 105, 105, 106, 106, 106, 0, 26, 66, 52, 63, 68, 60, 70, 63, 63, 70, 63, 69, 68, 66, 72, 67, 71, 72, 70, 75, 72,
+    74, 76, 74, 78, 77, 77, 80, 78, 81, 81, 81, 84, 82, 85, 86, 85, 88, 87, 88, 90, 89, 92, 91, 92, 94, 93, 96, 96, 96, 99, 98, 100,
+    100, 100, 103, 102, 104, 105, 105, 107, 107, 109, 255, 109, 0, 23, 57, 56, 55, 67, 61, 58, 67, 62, 61, 68, 64, 64, 70, 67, 68, 73, 70, 71,
+    76, 73, 75, 78, 77, 80, 82, 81, 84, 85, 85, 88, 89, 89, 93, 94, 94, 98, 98, 99, 103, 103, 105, 108, 109, 0, 20, 45, 65, 52, 53, 64,
+    57, 54, 61, 61, 56, 60, 64, 60, 61, 66, 63, 63, 67, 67, 65, 69, 70, 68, 70, 73, 71, 72, 75, 74, 74, 77, 77, 76, 79, 80, 79, 80,
+    83, 82, 82, 85, 85, 85, 87, 88, 87, 89, 90, 90, 91, 93, 93, 93, 95, 97, 95, 98, 98, 98, 100, 101, 101, 102, 104, 104, 104, 106, 107, 107,
+    109, 110, 109, 0, 19, 37, 58, 56, 48, 50, 58, 54, 51, 54, 59, 56, 54, 58, 61, 58, 58, 62, 63, 61, 62, 65, 65, 64, 66, 68, 68, 67,
+    69, 71, 70, 70, 73, 74, 73, 74, 76, 76, 75, 77, 79, 78, 78, 80, 81, 81, 81, 83, 84, 83, 84, 86, 86, 86, 87, 89, 88, 89, 90, 91,
+    91, 92, 94, 94, 93, 94, 96, 96, 96, 97, 99, 98, 99, 100, 101, 101, 102, 103, 104, 103, 104, 105, 106, 106, 107, 108, 108, 109, 0, 17, 32, 45,
+    57, 57, 49, 48, 52, 57, 55, 52, 53, 57, 60, 58, 57, 59, 62, 63, 62, 62, 64, 67, 67, 66, 67, 69, 71, 71, 71, 72, 74, 75, 75, 75,
+    77, 79, 79, 79, 80, 82, 84, 84, 84, 85, 87, 88, 88, 89, 90, 92, 92, 93, 94, 96, 96, 97, 98, 99, 101, 102, 102, 104, 0, 22, 49, 64,
+    51, 54, 67, 56, 55, 64, 61, 58, 64, 66, 62, 66, 70, 67, 69, 74, 72, 72, 77, 77, 76, 80, 81, 80, 83, 86, 85, 87, 91, 90, 91, 95,
+    95, 96, 100, 101, 101, 104, 107, 107, 110, 0, 20, 40, 64, 53, 47, 51, 61, 53, 51, 56, 60, 55, 56, 62, 61, 58, 61, 65, 63, 62, 66, 68,
+    66, 66, 70, 70, 69, 71, 74, 73, 72, 75, 76, 75, 76, 78, 79, 78, 79, 82, 81, 81, 83, 84, 83, 84, 87, 87, 86, 87, 89, 89, 89, 91,
+    92, 91, 92, 94, 94, 94, 95, 97, 97, 0, 19, 34, 47, 59, 47, 43, 47, 55, 52, 48, 50, 56, 57, 54, 54, 58, 61, 59, 58, 62, 65, 63,
+    63, 65, 68, 68, 67, 68, 72, 72, 71, 72, 75, 76, 75, 76, 78, 80, 80, 80, 82, 84, 84, 83, 85, 87, 87, 87, 89, 91, 91, 91, 92, 94,
+    95, 95, 96, 98, 99, 99, 100, 102, 103, 0, 24, 52, 54, 44, 52, 58, 48, 53, 60, 52, 55, 62, 56, 58, 65, 60, 61, 67, 64, 64, 70, 68,
+    68, 72, 71, 71, 75, 74, 73, 77, 77, 76, 80, 80, 79, 83, 83, 82, 85, 86, 85, 88, 89, 88, 90, 92, 91, 93, 95, 94, 96, 97, 97, 98,
+    100, 100, 101, 103, 103, 104, 105, 106, 107, 0, 22, 41, 63, 44, 42, 51, 53, 46, 49, 57, 52, 51, 57, 59, 55, 57, 62, 60, 59, 64, 65, 62,
+    65, 68, 66, 67, 70, 71, 69, 72, 74, 73, 73, 76, 76, 75, 78, 80, 79, 79, 82, 82, 81, 84, 85, 84, 85, 88, 87, 87, 89, 90, 90, 91,
+    93, 93, 93, 95, 96, 95, 96, 98, 98, 0, 20, 33, 47, 50, 39, 39, 47, 51, 45, 45, 51, 55, 51, 51, 57, 60, 57, 57, 62, 64, 63, 63,
+    67, 69, 68, 69, 73, 75, 74, 75, 79, 80, 80, 81, 85, 86, 86, 87, 91, 92, 92, 94, 97, 99, 99, 101, 104, 106, 106, 108, 0, 19, 28, 34,
+    46, 43, 36, 35, 41, 47, 45, 42, 43, 49, 51, 49, 48, 51, 55, 56, 54, 55, 58, 60, 60, 59, 61, 64, 65, 64, 64, 67, 69, 69, 69, 70,
+    72, 74, 73, 73, 75, 77, 78, 78, 78, 81, 82, 82, 82, 83, 86, 86, 86, 87, 89, 90, 91, 91, 92, 93, 95, 95, 95, 97, 0, 22, 37, 56,
+    38, 37, 47, 48, 42, 46, 54, 49, 49, 56, 56, 54, 58, 62, 60, 61, 67, 66, 65, 70, 72, 71, 73, 77, 77, 77, 81, 83, 83, 86, 89, 89,
+    90, 94, 95, 96, 99, 102, 102, 105, 108, 110, 0, 20, 28, 42, 43, 33, 34, 43, 45, 40, 41, 47, 49, 45, 47, 52, 53, 51, 52, 57, 58, 56,
+    57, 61, 62, 60, 62, 66, 66, 65, 67, 70, 70, 69, 71, 74, 73, 73, 75, 77, 77, 77, 79, 81, 81, 81, 83, 85, 84, 85, 87, 88, 88, 89,
+    91, 92, 92, 92, 94, 95, 95, 96, 98, 99, 0, 18, 22, 28, 40, 37, 30, 31, 37, 44, 41, 39, 41, 47, 50, 47, 48, 51, 56, 56, 55, 56,
+    61, 63, 63, 63, 66, 69, 70, 70, 72, 75, 78, 78, 79, 81, 84, 86, 87, 88, 91, 94, 95, 96, 98, 101, 104, 105, 107, 0, 20, 32, 48, 31,
+    32, 45, 40, 37, 44, 48, 43, 46, 53, 49, 49, 56, 56, 54, 58, 61, 59, 61, 65, 64, 64, 69, 69, 68, 72, 74, 73, 75, 78, 78, 78, 82,
+    83, 82, 85, 87, 87, 88, 91, 91, 92, 95, 96, 96, 98, 101, 101, 102, 106, 106, 107, 109, 0, 17, 21, 33, 39, 28, 28, 36, 42, 37, 36, 42,
+    48, 45, 44, 49, 54, 52, 52, 56, 60, 59, 59, 63, 67, 66, 67, 70, 73, 74, 74, 78, 81, 81, 82, 85, 89, 89, 90, 93, 97, 97, 98, 102,
+    105, 106, 108, 0, 20, 37, 34, 26, 36, 40, 32, 40, 45, 39, 44, 50, 44, 48, 54, 49, 53, 58, 54, 57, 61, 59, 61, 65, 63, 65, 69, 67,
+    68, 72, 71, 72, 76, 74, 76, 79, 78, 79, 83, 82, 83, 86, 85, 86, 89, 89, 90, 93, 92, 93, 96, 96, 97, 99, 99, 100, 103, 104, 104, 107,
+    107, 108, 0, 16, 24, 43, 25, 25, 37, 37, 31, 37, 45, 39, 40, 47, 47, 45, 49, 54, 51, 52, 58, 57, 56, 61, 63, 61, 63, 67, 66, 67,
+    70, 72, 71, 73, 76, 75, 76, 80, 80, 80, 83, 85, 84, 86, 89, 89, 90, 93, 94, 94, 96, 98, 98, 99, 102, 102, 104, 106, 108, 108, 109, 0,
+    12, 15, 29, 31, 22, 24, 34, 37, 32, 33, 41, 43, 40, 42, 49, 50, 48, 50, 56, 57, 56, 58, 63, 64, 63, 66, 71, 71, 71, 74, 78, 79,
+    79, 82, 86, 87, 87, 91, 93, 96, 96, 100, 103, 104, 107, 109, 0, 16, 39, 23, 22, 39, 30, 30, 43, 36, 38, 48, 42, 45, 52, 48, 52, 57,
+    54, 58, 61, 59, 65, 66, 65, 71, 71, 71, 77, 76, 77, 82, 81, 84, 88, 87, 90, 93, 93, 96, 99, 98, 103, 105, 106, 0, 11, 22, 30, 18,
+    24, 37, 28, 29, 40, 36, 35, 43, 44, 41, 47, 50, 47, 51, 55, 53, 55, 60, 58, 59, 64, 64, 64, 68, 69, 68, 72, 74, 73, 76, 79, 78,
+    80, 84, 83, 84, 88, 88, 89, 92, 93, 93, 97, 98, 98, 100, 103, 103, 105, 0, 6, 11, 32, 20, 17, 24, 34, 28, 28, 35, 39, 35, 37, 44,
+    44, 43, 47, 52, 50, 50, 55, 57, 56, 58, 63, 62, 62, 66, 69, 68, 69, 73, 74, 74, 77, 80, 80, 81, 84, 86, 86, 88, 91, 93, 93, 95,
+    98, 99, 99, 103, 0, 11, 43, 15, 20, 36, 23, 31, 36, 31, 42, 39, 39, 49, 44, 48, 53, 49, 56, 57, 56, 62, 61, 63, 68, 65, 70, 72,
+    71, 76, 76, 77, 82, 81, 84, 87, 86, 91, 92, 93, 97, 96, 99, 102, 102, 107, 108, 108, 0, 6, 24, 18, 14, 27, 28, 23, 33, 35, 31, 39,
+    41, 38, 45, 47, 45, 51, 53, 51, 56, 58, 57, 62, 63, 62, 67, 68, 68, 72, 73, 73, 77, 78, 78, 82, 83, 84, 88, 89, 89, 94, 94, 95,
+    99, 0, 1, 11, 29, 13, 15, 29, 27, 23, 31, 37, 32, 35, 43, 41, 41, 47, 49, 47, 51, 56, 54, 56, 61, 61, 61, 66, 68, 67, 70, 74,
+    73, 75, 79, 80, 80, 84, 86, 86, 89, 92, 92, 94, 2, 0, 4, 21, 21, 14, 18, 29, 30, 26, 30, 38, 39, 36, 40, 47, 46, 45, 49, 55,
+    54, 54, 58, 62, 62, 62, 67, 69, 69, 71, 75, 77, 77, 79, 83, 85, 85, 87, 91, 93, 0, 2, 28, 13, 13, 31, 23, 24, 38, 31, 34, 44,
+    39, 43, 50, 47, 52, 57, 54, 60, 63, 62, 68, 69, 70, 76, 77, 78, 84, 84, 87, 92, 92, 96, 100, 100, 105, 108, 3, 1, 0, 4, 13, 25,
+    26, 22, 22, 26, 33, 38, 38, 37, 39, 44, 49, 51, 50, 51, 54, 59, 62, 62, 63, 65, 69, 72, 74, 74, 76, 79, 83, 86, 87, 88, 0, 0,
+    6, 26, 21, 16, 22, 35, 32, 30, 36, 44, 41, 42, 48, 53, 50, 52, 59, 61, 60, 63, 68, 69, 69, 73, 78, 77, 79, 83, 86, 87, 89, 93,
+    0, 4, 30, 16, 16, 35, 28, 28, 43, 37, 39, 50, 45, 49, 57, 54, 58, 64, 62, 67, 71, 70, 76, 79, 78, 84, 86, 86, 93, 94, 97, 102,
+    0, 0, 14, 25, 15, 21, 37, 28, 31, 43, 40, 40, 49, 50, 49, 55, 60, 57, 62, 68, 66, 69, 75, 75, 77, 83, 84, 85, 91, 93, 3, 0,
+    8, 31, 21, 19, 28, 39, 34, 35, 44, 48, 45, 49, 57, 57, 57, 62, 68, 67, 69, 75, 78, 78, 81, 87, 88, 89, 5, 0, 5, 18, 32, 23,
+    23, 31, 41, 40, 39, 43, 52, 54, 53, 56, 62, 66, 66, 68, 74, 78, 79, 81, 85, 91, 92, 0, 1, 27, 17, 17, 35, 31, 31, 45, 42, 43,
+    54, 52, 54, 64, 61, 64, 73, 71, 75, 82, 81, 86, 91, 91, 1, 0, 15, 29, 18, 25, 41, 35, 36, 48, 49, 48, 56, 61, 59, 65, 73, 71,
+    75, 83, 84, 86, 94, 96, 3, 0, 9, 32, 25, 23, 31, 44, 40, 41, 49, 56, 54, 56, 65, 68, 67, 72, 79, 80, 82, 88, 0, 2, 32, 18,
+    20, 41, 33, 36, 51, 45, 49, 61, 56, 62, 70, 68, 74, 80, 79, 87, 91, 0, 0, 17, 28, 20, 28, 44, 37, 41, 54, 52, 53, 63, 65, 65,
+    73, 78, 78, 85, 92, 0, 9, 29, 17, 37, 33, 37, 53, 45, 58, 57, 60, 71, 67, 78, 78, 82, 91, 90, 2, 0, 6, 19, 38, 32, 32, 38,
+    49, 54, 53, 56, 64, 72, 73, 74, 81, 89, 0, 0, 11, 38, 28, 28, 38, 52, 47, 50, 60, 67, 65, 70, 81, 83, 84, 0, 0, 11, 35, 31,
+    29, 38, 53, 51, 52, 61, 71, 70, 74, 84, 90, 0, 0, 10, 32, 35, 31, 38, 52, 55, 54, 61, 72, 75, 76, 84, 0, 2, 14, 42, 32, 33,
+    44, 59, 54, 58, 70, 77, 77, 84, 0, 2, 14, 39, 35, 34, 44, 60, 58, 61, 71, 82, 82, 0, 2, 13, 36, 39, 36, 44, 60, 63, 63, 72,
+    84, 0, 3, 17, 46, 36, 38, 51, 66, 62, 67, 81, 88, 0, 3, 17, 44, 39, 40, 51, 68, 66, 70, 83, 0, 4, 17, 42, 42, 41, 51, 68,
+    71, 73, 0, 3, 13, 30, 50, 47, 50, 60, 76, 82, 0, 4, 16, 37, 51, 46, 53, 68, 82, 0, 3, 12, 24, 42, 56, 57, 62, 72, 0, 38,
+    26, 48, 50, 61, 75, 78, 0, 39, 27, 50, 52, 64, 78, 82, 0, 39, 29, 51, 54, 67, 82, 0, 40, 30, 53, 57, 70, 86, 0, 41, 31, 54,
+    59, 73, 0, 42, 32, 56, 62, 76, 0, 42, 33, 58, 65, 80, 0, 43, 35, 60, 68, 0, 43, 36, 62, 71, 0, 52, 37, 76, 71, 0, 56, 39,
+    81, 0, 50, 41, 78, 0, 10, 23, 39, 0, 11, 25, 43, 0, 12, 27, 0, 13, 29, 0, 14, 32, 0, 15, 34, 0, 16, 37, 0, 5, 17, 44,
+    35, 35, 46, 56, 50, 52, 61, 62, 59, 63, 70, 67, 67, 72, 74, 72, 74, 79, 78, 77, 81, 84, 82, 83, 87, 88, 87, 89, 92, 92, 92, 95,
+    97, 96, 98, 101, 101, 100, 103, 106, 105, 107, 110, 110, 0, 13, 41, 28, 44, 47, 47, 61, 54, 61, 64, 62, 71, 66, 71, 73, 71, 78, 75, 78,
+    80, 78, 84, 81, 84, 86, 84, 89, 87, 89, 91, 90, 94, 93, 94, 96, 95, 99, 98, 99, 101, 101, 103, 102, 104, 106, 105, 108, 107, 108, 255, 110,
+    0, 9, 40, 31, 35, 54, 48, 51, 63, 57, 61, 68, 64, 69, 72, 70, 76, 76, 76, 81, 80, 81, 86, 84, 87, 90, 89, 92, 94, 93, 97, 98,
+    98, 102, 102, 103, 107, 107, 109, 0, 6, 26, 39, 34, 43, 55, 49, 53, 63, 59, 60, 68, 67, 66, 72, 73, 71, 76, 78, 76, 80, 83, 81, 84,
+    87, 86, 88, 91, 90, 91, 95, 95, 95, 98, 99, 99, 103, 103, 103, 106, 108, 108, 110, 0, 4, 18, 43, 37, 37, 47, 55, 51, 53, 60, 61, 59,
+    63, 68, 66, 66, 71, 73, 71, 73, 77, 76, 76, 79, 81, 79, 81, 84, 84, 83, 85, 88, 87, 87, 90, 90, 90, 92, 93, 93, 93, 95, 96, 96,
+    97, 99, 98, 99, 101, 101, 101, 102, 104, 103, 103, 105, 106, 105, 106, 108, 108, 108, 109, 0, 2, 13, 31, 44, 39, 40, 47, 55, 53, 52, 57, 62,
+    62, 60, 63, 68, 68, 67, 69, 73, 73, 72, 74, 77, 78, 77, 78, 81, 82, 81, 82, 84, 86, 85, 86, 88, 89, 89, 89, 91, 92, 92, 92, 94,
+    95, 95, 95, 96, 98, 98, 98, 99, 100, 101, 100, 102, 103, 103, 103, 104, 105, 105, 105, 106, 108, 108, 107, 109, 109, 255, 110, 110, 0, 7, 30, 40,
+    36, 46, 56, 50, 56, 64, 59, 63, 70, 66, 68, 74, 72, 73, 79, 77, 78, 82, 81, 82, 86, 86, 86, 90, 90, 89, 93, 94, 93, 97, 97, 97,
+    100, 101, 100, 103, 104, 104, 106, 107, 107, 109, 0, 5, 22, 47, 38, 40, 51, 56, 52, 56, 64, 61, 61, 67, 69, 67, 70, 74, 73, 73, 77, 78,
+    77, 79, 83, 81, 82, 85, 86, 85, 87, 89, 89, 89, 92, 93, 92, 94, 96, 95, 96, 98, 98, 98, 100, 101, 100, 101, 103, 103, 103, 105, 106, 105,
+    107, 108, 108, 108, 110, 0, 13, 49, 33, 45, 54, 49, 63, 58, 61, 69, 64, 71, 71, 71, 78, 74, 79, 81, 79, 85, 83, 85, 88, 86, 91, 90,
+    91, 95, 93, 96, 97, 97, 100, 99, 102, 103, 103, 106, 105, 107, 109, 108, 0, 10, 40, 38, 39, 55, 53, 53, 64, 62, 62, 71, 69, 70, 77, 75,
+    76, 82, 80, 83, 87, 86, 89, 92, 91, 94, 97, 96, 100, 102, 102, 106, 107, 107, 0, 8, 28, 48, 39, 44, 58, 54, 54, 63, 65, 62, 67, 72,
+    69, 71, 77, 75, 75, 81, 81, 80, 84, 86, 84, 87, 90, 89, 90, 94, 93, 93, 97, 97, 97, 99, 101, 100, 102, 104, 104, 104, 107, 107, 108, 110,
+    0, 7, 22, 43, 45, 41, 47, 58, 57, 55, 60, 66, 64, 64, 69, 73, 71, 72, 76, 78, 77, 78, 82, 83, 82, 84, 87, 87, 87, 90, 92, 91,
+    91, 94, 96, 95, 96, 98, 99, 99, 100, 102, 102, 102, 104, 106, 106, 106, 109, 109, 109, 109, 0, 7, 18, 30, 46, 49, 46, 47, 53, 61, 61, 59,
+    61, 66, 70, 70, 69, 72, 76, 78, 77, 78, 80, 84, 84, 84, 85, 88, 91, 90, 91, 93, 95, 96, 96, 97, 99, 101, 102, 102, 103, 105, 107, 106,
+    107, 109, 0, 12, 34, 51, 42, 49, 65, 58, 59, 70, 69, 67, 75, 78, 74, 79, 85, 82, 84, 90, 89, 89, 95, 95, 95, 100, 101, 101, 104, 108,
+    106, 109, 0, 11, 27, 53, 47, 44, 52, 65, 59, 59, 66, 71, 67, 69, 76, 77, 75, 78, 83, 82, 81, 85, 88, 87, 87, 92, 92, 91, 93, 97,
+    96, 96, 99, 101, 99, 101, 103, 104, 103, 105, 108, 107, 107, 109, 0, 10, 22, 38, 55, 47, 47, 53, 63, 62, 60, 63, 70, 72, 70, 71, 76, 80,
+    78, 78, 82, 86, 85, 85, 88, 91, 92, 91, 93, 96, 97, 97, 98, 101, 103, 102, 102, 105, 107, 107, 107, 109, 0, 15, 41, 47, 43, 54, 64, 56,
+    63, 72, 66, 70, 78, 74, 76, 83, 80, 82, 88, 86, 87, 93, 91, 91, 97, 96, 96, 100, 100, 100, 104, 104, 104, 107, 108, 107, 0, 13, 31, 58,
+    45, 46, 59, 63, 58, 63, 72, 69, 69, 76, 78, 75, 79, 85, 83, 83, 88, 89, 87, 90, 94, 93, 93, 97, 98, 97, 100, 102, 101, 102, 105, 106,
+    105, 107, 110, 109, 110, 0, 12, 25, 44, 53, 46, 49, 59, 66, 61, 62, 70, 75, 72, 73, 79, 83, 81, 82, 87, 90, 89, 90, 94, 97, 96, 97,
+    102, 104, 103, 105, 108, 0, 11, 21, 33, 50, 51, 47, 49, 57, 65, 63, 62, 65, 71, 75, 73, 73, 76, 81, 82, 81, 82, 86, 89, 89, 88, 90,
+    94, 95, 95, 95, 98, 100, 101, 101, 102, 105, 106, 106, 106, 108, 0, 14, 32, 58, 45, 47, 61, 63, 59, 65, 75, 70, 72, 80, 81, 79, 84, 89,
+    87, 89, 95, 95, 95, 100, 103, 101, 104, 109, 109, 109, 0, 13, 26, 45, 52, 45, 49, 60, 65, 60, 63, 70, 74, 71, 73, 79, 81, 79, 81, 86,
+    87, 86, 88, 92, 93, 92, 94, 98, 98, 98, 100, 103, 103, 103, 105, 108, 108, 107, 110, 0, 11, 21, 34, 51, 51, 47, 50, 58, 66, 65, 64, 67,
+    74, 77, 76, 76, 81, 86, 86, 86, 88, 92, 96, 95, 96, 99, 103, 104, 104, 106, 110, 0, 15, 34, 55, 43, 47, 63, 61, 59, 67, 73, 69, 73,
+    81, 78, 79, 86, 87, 85, 90, 94, 92, 94, 99, 98, 98, 103, 104, 103, 107, 110, 109, 0, 12, 24, 43, 53, 45, 48, 58, 66, 62, 63, 70, 76,
+    74, 74, 80, 85, 84, 85, 89, 94, 93, 93, 98, 102, 101, 102, 106, 109, 109, 0, 16, 42, 45, 42, 55, 62, 56, 65, 72, 67, 73, 79, 75, 80,
+    86, 82, 86, 91, 88, 92, 96, 94, 97, 101, 99, 101, 106, 104, 106, 110, 108, 110, 0, 14, 31, 56, 43, 46, 60, 62, 58, 65, 74, 70, 71, 80,
+    80, 78, 84, 88, 86, 88, 94, 93, 93, 98, 100, 98, 101, 105, 104, 105, 109, 255, 109, 0, 12, 24, 44, 50, 44, 49, 60, 65, 61, 64, 73, 76,
+    74, 76, 84, 85, 84, 87, 93, 94, 93, 96, 101, 102, 102, 105, 109, 0, 17, 51, 40, 43, 63, 56, 58, 73, 67, 70, 81, 76, 80, 88, 84, 88,
+    94, 91, 96, 100, 98, 104, 105, 104, 0, 14, 36, 49, 41, 49, 65, 57, 60, 72, 70, 70, 79, 80, 78, 84, 88, 85, 89, 94, 92, 95, 100, 98,
+    100, 105, 104, 105, 110, 255, 110, 0, 12, 26, 52, 45, 44, 53, 65, 60, 61, 70, 75, 71, 75, 82, 82, 81, 86, 91, 89, 90, 95, 98, 97, 99,
+    104, 104, 104, 107, 255, 110, 0, 18, 60, 37, 45, 64, 53, 63, 70, 66, 77, 76, 77, 87, 83, 87, 93, 90, 96, 97, 97, 104, 102, 105, 109, 108,
+    0, 15, 43, 42, 41, 56, 60, 56, 68, 71, 68, 77, 80, 77, 85, 88, 85, 92, 94, 93, 98, 100, 99, 104, 106, 105, 110, 0, 13, 30, 53, 41,
+    46, 62, 61, 59, 68, 75, 71, 75, 83, 81, 82, 89, 91, 89, 94, 98, 97, 99, 104, 104, 104, 109, 0, 10, 23, 44, 48, 44, 49, 62, 64, 62,
+    66, 75, 76, 75, 79, 86, 86, 85, 89, 95, 95, 95, 99, 103, 103, 103, 108, 0, 16, 50, 39, 42, 64, 57, 59, 75, 69, 73, 84, 79, 84, 92,
+    89, 94, 99, 97, 103, 106, 105, 0, 8, 15, 24, 36, 50, 53, 51, 52, 57, 65, 71, 71, 71, 73, 79, 84, 86, 86, 87, 90, 95, 98, 99, 99,
+    102, 106, 109, 0, 11, 25, 49, 47, 45, 53, 67, 65, 64, 71, 80, 77, 78, 85, 90, 88, 90, 97, 100, 98, 102, 107, 108, 108, 0, 16, 49, 40,
+    43, 65, 59, 61, 77, 72, 75, 86, 82, 86, 95, 91, 96, 103, 100, 106, 110, 109, 0, 13, 35, 49, 42, 51, 68, 61, 65, 78, 76, 76, 85, 87,
+    86, 93, 98, 96, 100, 106, 105, 108, 0, 11, 26, 53, 46, 46, 56, 70, 65, 67, 76, 82, 79, 83, 92, 92, 92, 97, 104, 103, 104, 0, 9, 21,
+    38, 55, 49, 50, 59, 70, 70, 69, 74, 83, 86, 85, 88, 95, 99, 99, 101, 107, 0, 15, 47, 42, 44, 64, 62, 63, 78, 76, 77, 89, 87, 89,
+    99, 97, 101, 109, 107, 0, 13, 34, 52, 44, 52, 71, 65, 68, 80, 81, 81, 90, 95, 93, 99, 107, 106, 110, 0, 11, 26, 53, 49, 48, 58, 72,
+    69, 70, 79, 86, 84, 87, 96, 99, 99, 103, 0, 16, 51, 42, 46, 69, 62, 66, 82, 77, 81, 93, 89, 95, 103, 101, 108, 0, 13, 36, 51, 45,
+    55, 73, 66, 71, 84, 83, 84, 95, 97, 97, 106, 0, 22, 47, 40, 62, 60, 64, 81, 74, 87, 87, 90, 102, 98, 109, 109, 0, 10, 21, 38, 59,
+    55, 55, 62, 74, 80, 79, 82, 90, 98, 99, 102, 108, 0, 12, 29, 58, 51, 52, 64, 78, 74, 77, 88, 95, 93, 98, 109, 0, 12, 28, 55, 53,
+    53, 63, 79, 77, 79, 88, 98, 97, 100, 0, 12, 27, 51, 56, 54, 62, 76, 80, 80, 87, 99, 101, 102, 0, 13, 30, 61, 53, 55, 67, 83, 79,
+    83, 95, 102, 102, 109, 0, 13, 30, 58, 55, 56, 67, 83, 82, 84, 95, 106, 106, 0, 12, 29, 54, 58, 57, 66, 82, 86, 86, 95, 108, 0, 13,
+    32, 64, 55, 58, 71, 87, 84, 89, 103, 0, 14, 32, 62, 58, 59, 71, 88, 87, 91, 104, 0, 13, 31, 58, 60, 60, 71, 88, 91, 94, 0, 12,
+    27, 46, 68, 65, 68, 79, 95, 102, 0, 13, 30, 53, 67, 64, 71, 87, 101, 0, 12, 25, 39, 58, 73, 74, 79, 89, 0, 46, 39, 62, 65, 78,
+    91, 95, 0, 47, 39, 64, 67, 80, 94, 98, 0, 47, 40, 65, 69, 82, 98, 0, 48, 41, 66, 70, 84, 101, 0, 48, 42, 67, 72, 87, 0, 49,
+    43, 68, 74, 90, 0, 50, 44, 70, 77, 93, 0, 50, 45, 71, 80, 0, 50, 46, 73, 83, 0, 59, 46, 86, 82, 0, 62, 47, 91, 0, 56, 49,
+    87, 0, 15, 30, 47, 0, 16, 32, 50, 0, 17, 33, 0, 17, 35, 0, 18, 37, 0, 19, 39, 0, 20, 42, 0, 8, 24, 50, 40, 39, 49, 59,
+    52, 54, 63, 64, 60, 64, 71, 69, 68, 73, 75, 73, 75, 79, 79, 78, 81, 84, 82, 83, 87, 87, 86, 88, 91, 90, 90, 93, 94, 93, 95, 98,
+    98, 98, 100, 102, 101, 103, 105, 105, 105, 108, 109, 109, 0, 17, 47, 34, 49, 51, 50, 64, 56, 63, 66, 64, 73, 68, 72, 75, 72, 79, 76, 79,
+    81, 79, 84, 82, 84, 86, 84, 88, 87, 88, 90, 89, 92, 91, 92, 94, 93, 96, 95, 96, 97, 97, 99, 98, 100, 101, 100, 103, 102, 103, 104, 104,
+    106, 105, 106, 108, 107, 109, 109, 110, 0, 14, 47, 37, 40, 58, 51, 54, 65, 59, 63, 70, 66, 71, 74, 71, 77, 77, 77, 82, 81, 82, 86, 84,
+    87, 90, 88, 91, 93, 92, 96, 96, 96, 100, 100, 101, 104, 103, 105, 108, 107, 0, 12, 33, 45, 38, 46, 58, 52, 55, 65, 61, 62, 70, 68, 67,
+    74, 74, 72, 77, 78, 77, 80, 82, 81, 83, 86, 85, 86, 89, 88, 89, 93, 92, 92, 96, 96, 96, 99, 99, 99, 102, 103, 103, 105, 106, 106, 108,
+    109, 109, 0, 10, 25, 48, 41, 41, 49, 58, 53, 54, 62, 63, 61, 64, 69, 67, 67, 71, 73, 71, 73, 77, 76, 75, 78, 80, 78, 79, 82, 81,
+    81, 82, 84, 83, 84, 86, 86, 85, 87, 88, 88, 88, 89, 90, 89, 90, 92, 91, 91, 93, 93, 93, 93, 95, 94, 94, 95, 96, 96, 96, 98, 98,
+    97, 98, 99, 99, 99, 100, 100, 100, 101, 102, 102, 102, 103, 104, 103, 104, 105, 105, 105, 106, 106, 106, 106, 107, 107, 107, 108, 109, 108, 109, 110, 110,
+    0, 9, 20, 35, 48, 41, 42, 49, 57, 55, 54, 58, 64, 63, 61, 64, 69, 68, 67, 69, 72, 73, 71, 73, 76, 76, 75, 76, 78, 79, 78, 78,
+    81, 82, 81, 81, 83, 84, 83, 83, 85, 86, 85, 85, 87, 88, 87, 87, 88, 89, 89, 89, 90, 91, 91, 90, 91, 92, 92, 92, 93, 94, 94, 93,
+    94, 95, 95, 95, 95, 96, 97, 96, 97, 98, 98, 98, 98, 99, 99, 99, 99, 100, 101, 100, 101, 101, 102, 102, 102, 103, 103, 103, 103, 104, 104, 104,
+    0, 13, 36, 44, 39, 49, 58, 52, 57, 65, 60, 64, 71, 67, 69, 75, 72, 73, 78, 76, 76, 81, 80, 80, 84, 83, 83, 87, 86, 86, 89, 89,
+    88, 91, 92, 91, 94, 94, 94, 96, 97, 96, 98, 99, 99, 101, 102, 101, 103, 104, 104, 105, 107, 107, 108, 110, 109, 0, 11, 27, 51, 40, 42, 53,
+    57, 53, 57, 65, 62, 61, 67, 69, 66, 69, 74, 72, 71, 75, 76, 75, 76, 80, 78, 78, 81, 82, 80, 82, 84, 83, 83, 86, 86, 85, 87, 88,
+    87, 87, 89, 89, 89, 90, 91, 90, 91, 93, 92, 92, 94, 94, 94, 94, 96, 95, 95, 97, 97, 97, 98, 99, 99, 98, 100, 100, 99, 100, 101, 100,
+    101, 102, 103, 102, 103, 104, 104, 104, 105, 105, 105, 106, 106, 106, 107, 108, 107, 107, 109, 109, 109, 110, 0, 19, 53, 36, 47, 55, 50, 64, 59, 61,
+    70, 64, 71, 71, 70, 77, 73, 77, 79, 77, 82, 80, 82, 85, 82, 87, 86, 86, 89, 87, 90, 90, 90, 93, 92, 94, 95, 94, 97, 96, 97, 99,
+    98, 101, 100, 101, 103, 102, 104, 104, 104, 107, 106, 108, 108, 108, 255, 110, 0, 15, 43, 40, 40, 56, 54, 53, 64, 62, 62, 71, 68, 69, 76, 73,
+    74, 80, 77, 80, 84, 82, 84, 88, 86, 89, 91, 90, 94, 95, 95, 98, 99, 99, 102, 103, 104, 107, 108, 109, 0, 12, 31, 49, 39, 44, 58, 54,
+    53, 62, 63, 60, 65, 70, 66, 68, 74, 72, 72, 76, 76, 75, 78, 80, 78, 80, 83, 81, 82, 85, 85, 84, 87, 88, 87, 89, 90, 89, 90, 93,
+    92, 92, 94, 94, 94, 96, 97, 96, 98, 99, 99, 100, 102, 101, 101, 103, 105, 103, 105, 106, 106, 107, 109, 108, 109, 0, 10, 23, 43, 44, 40, 46,
+    57, 55, 53, 58, 64, 62, 61, 66, 69, 67, 67, 71, 73, 71, 72, 76, 76, 74, 76, 79, 78, 78, 80, 82, 81, 81, 83, 84, 83, 84, 86, 86,
+    86, 87, 89, 88, 88, 90, 91, 90, 90, 93, 93, 92, 93, 95, 95, 94, 96, 98, 97, 97, 98, 99, 99, 99, 101, 101, 100, 101, 103, 103, 103, 104,
+    105, 105, 105, 106, 107, 107, 107, 109, 109, 109, 109, 0, 10, 19, 30, 46, 49, 45, 46, 52, 60, 59, 57, 59, 64, 67, 66, 65, 67, 71, 73, 71,
+    72, 74, 77, 77, 76, 77, 80, 81, 81, 81, 82, 84, 85, 85, 85, 87, 89, 89, 88, 89, 92, 93, 93, 93, 94, 96, 96, 96, 97, 99, 100, 100,
+    100, 101, 103, 103, 104, 105, 106, 108, 108, 108, 0, 14, 35, 51, 41, 48, 64, 56, 57, 68, 67, 64, 71, 74, 71, 75, 80, 76, 79, 84, 82, 82,
+    87, 87, 86, 91, 92, 91, 94, 97, 95, 98, 101, 100, 101, 105, 105, 106, 110, 0, 12, 27, 51, 45, 42, 50, 62, 57, 56, 63, 68, 63, 65, 71,
+    71, 69, 71, 76, 74, 73, 77, 79, 77, 78, 81, 82, 80, 82, 85, 84, 83, 85, 87, 85, 86, 89, 89, 88, 89, 91, 91, 90, 92, 93, 92, 93,
+    95, 95, 94, 95, 97, 97, 97, 98, 99, 98, 99, 101, 101, 101, 102, 103, 103, 0, 11, 21, 36, 53, 44, 44, 50, 60, 59, 56, 59, 65, 67, 64,
+    65, 69, 72, 70, 70, 73, 76, 75, 74, 77, 80, 80, 78, 80, 83, 83, 83, 83, 86, 87, 86, 86, 88, 90, 90, 89, 91, 93, 93, 93, 94, 96,
+    96, 96, 97, 99, 100, 99, 100, 102, 103, 103, 103, 105, 106, 106, 106, 108, 110, 0, 15, 39, 45, 40, 51, 60, 53, 59, 68, 61, 65, 73, 67, 70,
+    76, 72, 73, 79, 76, 77, 82, 80, 80, 84, 83, 83, 87, 86, 85, 89, 88, 88, 91, 91, 90, 93, 94, 93, 95, 96, 95, 97, 98, 97, 100, 101,
+    100, 102, 103, 102, 104, 106, 105, 106, 108, 107, 108, 255, 109, 0, 13, 29, 55, 41, 43, 55, 59, 54, 58, 67, 63, 62, 69, 71, 67, 70, 75, 72,
+    72, 77, 77, 75, 77, 81, 79, 79, 83, 83, 81, 83, 85, 84, 85, 88, 87, 86, 88, 90, 89, 90, 92, 92, 91, 93, 94, 93, 94, 96, 96, 96,
+    98, 98, 98, 99, 100, 100, 100, 102, 102, 101, 103, 105, 104, 0, 11, 22, 41, 49, 42, 45, 55, 60, 55, 56, 63, 67, 64, 64, 70, 73, 70, 71,
+    75, 78, 76, 76, 80, 82, 81, 82, 85, 87, 86, 87, 91, 92, 91, 93, 96, 97, 97, 98, 101, 103, 102, 104, 107, 108, 108, 0, 9, 18, 30, 46,
+    47, 43, 44, 51, 59, 57, 54, 57, 62, 65, 63, 62, 65, 69, 70, 68, 68, 71, 74, 73, 72, 74, 77, 78, 77, 77, 79, 81, 81, 80, 81, 84,
+    85, 84, 84, 86, 88, 88, 87, 88, 90, 91, 91, 91, 92, 94, 95, 94, 95, 96, 98, 98, 98, 99, 101, 102, 102, 102, 103, 0, 12, 29, 54, 40,
+    43, 56, 58, 53, 59, 67, 62, 63, 71, 71, 68, 73, 77, 74, 76, 81, 80, 80, 84, 86, 84, 87, 91, 90, 90, 94, 96, 95, 98, 101, 101, 102,
+    105, 106, 107, 110, 0, 10, 22, 41, 47, 41, 44, 54, 58, 53, 55, 62, 64, 61, 62, 68, 69, 66, 67, 72, 73, 71, 72, 76, 76, 74, 76, 79,
+    79, 78, 80, 83, 82, 81, 83, 86, 85, 84, 86, 88, 88, 88, 89, 91, 91, 91, 93, 94, 94, 94, 96, 97, 96, 97, 99, 100, 100, 100, 102, 103,
+    103, 103, 105, 106, 0, 9, 17, 29, 47, 46, 42, 44, 51, 59, 56, 54, 57, 63, 66, 64, 64, 67, 72, 71, 70, 72, 76, 78, 77, 77, 80, 83,
+    84, 84, 85, 88, 91, 91, 91, 93, 96, 98, 98, 99, 102, 105, 106, 106, 108, 0, 12, 30, 51, 39, 43, 58, 54, 52, 59, 64, 59, 63, 70, 66,
+    66, 72, 72, 70, 74, 77, 75, 76, 81, 79, 79, 83, 84, 83, 86, 88, 87, 88, 91, 90, 91, 94, 95, 94, 96, 98, 98, 99, 102, 102, 102, 105,
+    106, 106, 108, 255, 110, 0, 9, 20, 38, 48, 40, 42, 51, 59, 54, 54, 60, 65, 62, 62, 67, 71, 69, 69, 73, 77, 75, 75, 79, 82, 81, 81,
+    85, 88, 88, 88, 92, 94, 94, 95, 98, 101, 101, 102, 105, 108, 108, 109, 0, 14, 39, 41, 37, 50, 56, 49, 57, 63, 57, 62, 68, 63, 67, 72,
+    67, 71, 75, 71, 74, 78, 75, 77, 81, 78, 80, 84, 82, 83, 87, 85, 86, 89, 88, 89, 92, 91, 91, 95, 93, 94, 97, 97, 97, 100, 99, 100,
+    103, 102, 103, 106, 106, 106, 109, 109, 110, 0, 11, 28, 52, 38, 40, 54, 55, 50, 56, 64, 59, 59, 67, 66, 64, 68, 72, 69, 70, 75, 74, 73,
+    77, 79, 77, 79, 83, 81, 82, 85, 86, 85, 87, 90, 89, 89, 93, 93, 93, 95, 97, 96, 98, 101, 100, 101, 104, 105, 105, 106, 109, 108, 109, 0,
+    9, 21, 40, 46, 39, 42, 53, 56, 52, 54, 61, 63, 60, 62, 68, 69, 67, 69, 74, 75, 74, 76, 80, 81, 80, 83, 87, 87, 87, 89, 93, 93,
+    94, 96, 100, 100, 101, 104, 106, 108, 109, 0, 15, 47, 37, 38, 58, 50, 50, 64, 57, 59, 69, 63, 66, 73, 68, 72, 77, 73, 78, 80, 78, 83,
+    84, 83, 88, 88, 88, 93, 92, 93, 97, 96, 98, 102, 101, 104, 107, 106, 110, 0, 12, 33, 45, 36, 44, 58, 49, 51, 62, 58, 57, 65, 65, 63,
+    68, 71, 67, 71, 75, 72, 74, 79, 77, 77, 82, 81, 81, 85, 85, 84, 88, 89, 88, 91, 94, 92, 94, 98, 97, 98, 101, 101, 102, 105, 106, 106,
+    109, 0, 10, 24, 49, 40, 38, 46, 57, 51, 51, 58, 62, 58, 60, 66, 66, 64, 68, 72, 70, 70, 75, 76, 74, 76, 81, 80, 80, 83, 85, 84,
+    85, 89, 90, 89, 92, 95, 95, 95, 98, 100, 100, 102, 105, 106, 106, 108, 0, 16, 58, 34, 41, 58, 46, 55, 60, 55, 65, 63, 62, 72, 66, 70,
+    75, 71, 77, 77, 76, 82, 80, 82, 86, 84, 88, 89, 88, 93, 93, 94, 98, 96, 100, 102, 102, 106, 106, 107, 0, 13, 40, 39, 36, 50, 52, 48,
+    58, 60, 55, 63, 65, 62, 68, 70, 67, 73, 74, 72, 77, 78, 76, 81, 82, 81, 85, 86, 85, 89, 90, 90, 94, 95, 94, 98, 99, 99, 103, 104,
+    104, 108, 109, 109, 0, 11, 28, 50, 36, 40, 54, 52, 49, 56, 62, 56, 59, 67, 64, 64, 70, 71, 68, 72, 76, 74, 75, 80, 80, 80, 84, 85,
+    84, 87, 91, 90, 91, 95, 96, 96, 99, 102, 101, 104, 107, 107, 109, 0, 9, 21, 41, 43, 37, 41, 52, 53, 49, 52, 60, 60, 58, 61, 67, 66,
+    65, 68, 73, 72, 72, 75, 79, 78, 78, 82, 85, 84, 85, 89, 92, 91, 93, 97, 98, 98, 101, 104, 106, 0, 15, 47, 36, 37, 57, 48, 49, 63,
+    56, 58, 68, 63, 66, 73, 69, 74, 78, 75, 80, 83, 81, 87, 88, 88, 94, 94, 95, 101, 101, 103, 109, 108, 0, 7, 14, 21, 31, 44, 45, 41,
+    41, 45, 51, 56, 55, 54, 55, 59, 64, 65, 64, 64, 67, 71, 74, 74, 74, 76, 80, 83, 84, 85, 86, 89, 92, 95, 96, 97, 0, 10, 23, 46,
+    42, 38, 44, 57, 53, 51, 57, 64, 61, 60, 66, 70, 68, 69, 75, 76, 75, 78, 83, 83, 83, 86, 91, 90, 91, 95, 98, 99, 101, 105, 0, 15,
+    48, 37, 38, 57, 50, 50, 64, 58, 59, 70, 64, 67, 75, 71, 75, 81, 77, 82, 86, 84, 90, 92, 92, 97, 99, 99, 105, 106, 108, 0, 13, 33,
+    45, 36, 43, 58, 50, 51, 63, 60, 59, 67, 68, 66, 72, 75, 73, 77, 82, 80, 83, 89, 88, 89, 95, 96, 97, 102, 104, 0, 10, 24, 49, 40,
+    38, 46, 57, 51, 51, 60, 64, 60, 63, 70, 70, 69, 74, 79, 78, 79, 85, 88, 87, 91, 96, 97, 98, 0, 9, 18, 33, 48, 39, 39, 45, 56,
+    54, 52, 56, 63, 65, 63, 65, 72, 75, 74, 76, 81, 85, 85, 87, 91, 97, 98, 0, 14, 45, 37, 37, 55, 50, 49, 63, 59, 59, 70, 66, 68,
+    77, 74, 77, 84, 82, 86, 92, 91, 96, 101, 100, 0, 12, 31, 46, 36, 42, 58, 50, 51, 63, 62, 61, 68, 73, 70, 75, 82, 81, 84, 92, 92,
+    94, 101, 103, 0, 10, 22, 46, 40, 37, 44, 57, 52, 51, 59, 65, 62, 64, 72, 75, 73, 78, 85, 85, 86, 92, 0, 15, 47, 35, 37, 57, 48,
+    50, 64, 58, 61, 71, 66, 71, 79, 76, 82, 87, 86, 93, 97, 0, 12, 32, 44, 35, 42, 58, 49, 52, 64, 61, 62, 71, 73, 72, 80, 84, 84,
+    90, 97, 0, 20, 42, 31, 51, 46, 48, 64, 54, 67, 65, 67, 78, 73, 83, 83, 87, 95, 93, 0, 8, 16, 29, 47, 41, 39, 44, 55, 59, 56,
+    59, 66, 73, 74, 75, 81, 89, 0, 10, 23, 49, 39, 37, 47, 60, 54, 55, 65, 71, 68, 73, 83, 85, 86, 0, 9, 22, 45, 40, 38, 45, 59,
+    56, 56, 64, 73, 72, 75, 84, 90, 0, 8, 20, 41, 42, 38, 43, 56, 58, 56, 62, 73, 75, 76, 83, 0, 9, 23, 50, 39, 38, 48, 62, 56,
+    59, 70, 77, 76, 82, 0, 9, 21, 46, 40, 38, 47, 62, 59, 60, 70, 80, 79, 0, 8, 20, 41, 43, 39, 45, 60, 62, 61, 69, 81, 0, 9,
+    23, 51, 39, 39, 50, 64, 60, 64, 77, 84, 0, 8, 22, 48, 40, 40, 50, 65, 62, 65, 78, 0, 8, 20, 44, 42, 40, 49, 65, 66, 68, 0,
+    7, 16, 31, 50, 44, 46, 55, 70, 76, 0, 7, 18, 37, 49, 43, 48, 62, 76, 0, 5, 13, 23, 39, 52, 51, 55, 64, 0, 40, 27, 47, 47,
+    57, 69, 71, 0, 41, 27, 48, 48, 58, 71, 74, 0, 41, 28, 48, 49, 60, 74, 0, 41, 28, 49, 50, 62, 78, 0, 41, 28, 50, 52, 64, 0,
+    41, 29, 51, 54, 67, 0, 41, 30, 52, 56, 70, 0, 42, 30, 53, 59, 0, 41, 31, 54, 62, 0, 50, 31, 68, 61, 0, 53, 32, 72, 0, 47,
+    34, 69, 0, 6, 15, 30, 0, 6, 17, 33, 0, 7, 19, 0, 8, 21, 0, 8, 23, 0, 9, 26, 0, 10, 29, 0, 14, 34, 63, 53, 51, 59,
+    66, 58, 58, 66, 65, 61, 64, 70, 67, 65, 70, 72, 69, 70, 75, 74, 72, 76, 78, 76, 77, 81, 81, 79, 82, 85, 83, 84, 87, 88, 86, 88,
+    91, 91, 91, 93, 95, 94, 96, 98, 98, 98, 101, 102, 102, 104, 106, 107, 107, 110, 0, 24, 58, 46, 61, 61, 58, 70, 61, 66, 67, 64, 72, 66,
+    70, 72, 69, 75, 71, 74, 76, 74, 78, 76, 78, 80, 78, 82, 80, 81, 83, 82, 85, 84, 85, 87, 85, 88, 87, 89, 90, 89, 92, 90, 92, 93,
+    92, 95, 94, 96, 97, 96, 99, 98, 99, 101, 100, 102, 102, 103, 104, 103, 106, 105, 106, 108, 108, 110, 109, 0, 20, 57, 49, 51, 67, 57, 58, 68,
+    60, 63, 69, 64, 68, 70, 67, 73, 72, 71, 77, 75, 75, 80, 78, 80, 83, 81, 84, 86, 84, 88, 88, 88, 92, 92, 93, 96, 95, 97, 100, 99,
+    102, 104, 104, 107, 108, 109, 0, 18, 43, 57, 48, 54, 64, 55, 57, 65, 60, 60, 66, 64, 63, 69, 68, 66, 71, 72, 70, 73, 75, 73, 76, 78,
+    77, 78, 81, 80, 81, 84, 84, 84, 87, 87, 87, 90, 91, 91, 93, 94, 94, 96, 98, 97, 100, 101, 101, 103, 105, 106, 107, 110, 0, 16, 35, 59,
+    50, 47, 53, 60, 53, 53, 60, 60, 56, 59, 64, 61, 61, 65, 66, 64, 65, 69, 68, 67, 69, 71, 69, 70, 73, 73, 72, 74, 75, 74, 75, 77,
+    77, 76, 78, 79, 79, 79, 81, 81, 80, 81, 83, 82, 82, 84, 85, 84, 85, 87, 86, 86, 87, 88, 88, 88, 90, 90, 89, 90, 92, 91, 92, 93,
+    93, 93, 94, 95, 95, 95, 96, 97, 97, 97, 98, 98, 98, 99, 100, 100, 100, 102, 102, 102, 102, 103, 103, 104, 105, 105, 105, 106, 0, 15, 30, 46,
+    55, 46, 45, 50, 56, 52, 50, 54, 58, 57, 55, 57, 61, 61, 59, 61, 64, 64, 63, 64, 66, 67, 66, 66, 69, 70, 69, 69, 71, 72, 71, 71,
+    73, 74, 74, 74, 75, 76, 76, 76, 77, 78, 78, 78, 79, 80, 80, 80, 81, 82, 82, 82, 83, 84, 84, 84, 84, 86, 86, 85, 86, 87, 88, 87,
+    88, 89, 89, 89, 89, 91, 91, 91, 91, 92, 93, 93, 93, 94, 95, 94, 95, 96, 96, 96, 96, 97, 98, 98, 98, 99, 100, 100, 0, 20, 46, 53,
+    45, 52, 59, 51, 55, 62, 56, 58, 64, 60, 61, 67, 64, 64, 69, 67, 67, 72, 70, 70, 74, 73, 73, 77, 76, 76, 79, 79, 78, 81, 82, 81,
+    84, 84, 84, 86, 87, 86, 89, 90, 89, 91, 92, 92, 94, 95, 95, 96, 98, 98, 99, 101, 100, 102, 104, 103, 105, 107, 106, 108, 110, 110, 0, 18,
+    37, 59, 45, 44, 52, 55, 49, 52, 59, 55, 54, 59, 61, 58, 60, 64, 62, 62, 66, 66, 64, 66, 69, 68, 68, 71, 71, 70, 72, 74, 72, 73,
+    75, 75, 74, 76, 78, 77, 77, 79, 79, 79, 80, 81, 80, 81, 83, 83, 83, 84, 85, 84, 85, 87, 87, 86, 88, 89, 88, 89, 90, 91, 90, 92,
+    92, 92, 93, 94, 93, 94, 95, 95, 95, 96, 97, 97, 97, 99, 99, 99, 100, 101, 100, 101, 102, 102, 102, 103, 104, 104, 105, 106, 106, 106, 0, 26,
+    62, 42, 51, 56, 48, 60, 54, 55, 63, 57, 63, 62, 61, 68, 63, 67, 69, 67, 72, 69, 71, 74, 71, 76, 75, 75, 78, 76, 79, 79, 79, 82,
+    81, 83, 84, 83, 87, 85, 87, 88, 87, 90, 90, 91, 93, 92, 94, 95, 95, 97, 96, 98, 99, 99, 101, 101, 102, 104, 104, 106, 106, 108, 109, 108,
+    0, 22, 52, 45, 42, 55, 51, 48, 58, 55, 54, 62, 59, 59, 66, 63, 64, 69, 66, 68, 73, 70, 73, 76, 75, 78, 80, 79, 82, 84, 83, 87,
+    88, 87, 91, 92, 93, 96, 97, 98, 101, 101, 103, 107, 108, 109, 0, 19, 38, 53, 40, 42, 54, 48, 46, 54, 55, 51, 55, 59, 56, 57, 62, 60,
+    60, 65, 64, 63, 66, 68, 66, 68, 71, 69, 70, 73, 73, 72, 75, 76, 75, 77, 79, 78, 79, 81, 81, 81, 83, 83, 83, 86, 86, 86, 87, 89,
+    89, 90, 92, 91, 92, 94, 95, 94, 96, 97, 97, 98, 100, 100, 101, 103, 103, 103, 105, 106, 106, 108, 109, 109, 0, 17, 30, 46, 43, 37, 40, 50,
+    47, 44, 48, 54, 51, 50, 54, 57, 55, 55, 59, 60, 58, 60, 63, 63, 62, 64, 67, 66, 65, 68, 69, 68, 69, 71, 72, 71, 72, 74, 74, 74,
+    75, 77, 77, 77, 79, 80, 79, 80, 82, 83, 82, 83, 85, 85, 85, 86, 88, 87, 87, 89, 90, 90, 91, 93, 93, 93, 94, 95, 95, 95, 97, 98,
+    98, 98, 100, 101, 101, 101, 103, 103, 103, 104, 105, 106, 106, 108, 109, 109, 110, 0, 17, 26, 34, 45, 46, 40, 40, 45, 51, 50, 48, 49, 53, 56,
+    55, 54, 56, 60, 61, 60, 60, 62, 65, 65, 64, 65, 68, 70, 69, 69, 71, 73, 74, 73, 74, 76, 78, 78, 78, 79, 81, 82, 82, 83, 84, 86,
+    87, 87, 88, 89, 91, 91, 92, 93, 95, 95, 96, 97, 98, 100, 101, 101, 104, 0, 21, 41, 52, 39, 44, 58, 49, 48, 59, 56, 54, 60, 63, 59,
+    63, 68, 64, 66, 72, 70, 70, 75, 75, 74, 79, 80, 79, 82, 85, 83, 86, 89, 89, 90, 94, 94, 95, 99, 100, 100, 103, 106, 106, 109, 0, 18,
+    31, 52, 42, 37, 43, 54, 47, 45, 52, 56, 52, 52, 59, 59, 56, 59, 63, 61, 60, 64, 67, 64, 65, 69, 69, 67, 69, 72, 71, 71, 73, 75,
+    74, 74, 77, 78, 77, 78, 80, 80, 80, 82, 83, 82, 83, 85, 86, 85, 86, 88, 88, 88, 90, 91, 90, 91, 93, 94, 93, 95, 96, 96, 0, 16,
+    24, 35, 48, 38, 35, 40, 49, 48, 44, 46, 53, 54, 51, 52, 56, 59, 57, 57, 60, 63, 62, 61, 63, 67, 67, 66, 67, 70, 71, 70, 71, 74,
+    75, 74, 75, 77, 79, 78, 78, 80, 83, 83, 82, 84, 86, 87, 86, 88, 90, 91, 91, 92, 94, 95, 95, 96, 98, 99, 99, 100, 102, 103, 0, 20,
+    41, 42, 34, 43, 51, 42, 48, 56, 48, 52, 59, 54, 56, 62, 58, 59, 65, 62, 63, 68, 66, 66, 71, 70, 69, 73, 73, 72, 76, 76, 75, 79,
+    79, 78, 81, 82, 81, 84, 85, 84, 87, 88, 87, 89, 91, 90, 92, 94, 93, 95, 97, 96, 98, 100, 99, 101, 103, 103, 104, 106, 106, 107, 0, 17,
+    30, 51, 34, 34, 44, 48, 41, 45, 54, 49, 48, 54, 56, 53, 55, 61, 58, 58, 62, 63, 61, 63, 67, 65, 65, 69, 69, 68, 70, 73, 72, 72,
+    75, 75, 74, 77, 79, 78, 78, 81, 81, 81, 83, 84, 83, 85, 87, 87, 87, 89, 90, 89, 91, 93, 93, 93, 95, 96, 95, 97, 99, 98, 0, 15,
+    21, 36, 41, 32, 33, 42, 47, 42, 42, 49, 52, 49, 49, 55, 58, 55, 56, 60, 63, 61, 62, 66, 68, 67, 68, 72, 74, 73, 74, 77, 79, 79,
+    80, 83, 85, 85, 86, 90, 92, 92, 94, 96, 98, 98, 101, 103, 106, 106, 108, 0, 12, 15, 23, 37, 36, 30, 31, 37, 44, 42, 39, 41, 47, 50,
+    47, 47, 49, 54, 54, 53, 53, 56, 59, 59, 58, 59, 63, 64, 63, 63, 66, 68, 68, 68, 69, 71, 73, 73, 73, 75, 77, 77, 77, 78, 80, 82,
+    82, 82, 83, 86, 87, 87, 87, 89, 91, 91, 92, 93, 95, 96, 96, 97, 99, 0, 14, 25, 46, 30, 30, 42, 43, 38, 43, 51, 46, 47, 54, 55,
+    52, 57, 61, 58, 60, 65, 65, 64, 68, 71, 70, 72, 76, 76, 76, 81, 82, 82, 85, 88, 88, 89, 94, 95, 95, 99, 102, 102, 104, 109, 110, 0,
+    11, 17, 32, 36, 27, 29, 39, 42, 37, 38, 45, 48, 44, 45, 51, 52, 50, 51, 56, 57, 55, 56, 60, 61, 59, 61, 65, 65, 64, 66, 69, 69,
+    68, 70, 73, 73, 72, 75, 77, 77, 77, 79, 81, 81, 81, 83, 85, 85, 86, 88, 89, 89, 90, 92, 94, 94, 95, 97, 98, 98, 99, 101, 103, 0,
+    8, 11, 19, 34, 32, 26, 28, 35, 42, 39, 37, 40, 46, 48, 46, 47, 50, 55, 55, 54, 56, 60, 62, 62, 62, 65, 69, 70, 69, 71, 75, 77,
+    78, 78, 81, 84, 86, 87, 88, 91, 94, 96, 96, 99, 102, 105, 106, 108, 0, 10, 22, 40, 25, 27, 41, 37, 34, 42, 47, 42, 45, 52, 49, 49,
+    55, 55, 53, 57, 61, 58, 60, 65, 64, 64, 68, 69, 68, 71, 74, 73, 75, 78, 78, 78, 82, 83, 83, 86, 88, 88, 89, 92, 93, 94, 97, 98,
+    98, 101, 104, 103, 105, 109, 109, 0, 6, 11, 25, 33, 24, 25, 33, 40, 35, 35, 41, 47, 44, 43, 48, 53, 51, 51, 55, 60, 58, 59, 62, 66,
+    66, 66, 70, 73, 73, 74, 78, 81, 81, 82, 85, 89, 90, 90, 94, 98, 98, 100, 103, 107, 108, 0, 9, 28, 27, 21, 32, 38, 31, 38, 44, 38,
+    43, 49, 44, 48, 53, 49, 52, 57, 54, 57, 61, 59, 61, 65, 63, 65, 69, 67, 69, 73, 71, 73, 76, 75, 77, 80, 79, 81, 85, 84, 85, 88,
+    88, 89, 92, 92, 93, 97, 96, 98, 101, 101, 102, 105, 105, 106, 110, 0, 5, 16, 37, 21, 22, 35, 36, 31, 36, 44, 39, 40, 48, 47, 45, 50,
+    54, 51, 53, 58, 57, 57, 61, 63, 62, 64, 68, 67, 68, 72, 73, 72, 75, 78, 77, 78, 82, 83, 83, 86, 88, 88, 90, 93, 94, 94, 98, 99,
+    99, 102, 105, 105, 106, 109, 109, 0, 2, 8, 25, 28, 21, 23, 34, 37, 32, 34, 42, 44, 41, 43, 50, 51, 49, 52, 57, 58, 57, 60, 64, 65,
+    65, 68, 72, 73, 73, 76, 81, 81, 82, 85, 90, 90, 91, 95, 98, 100, 101, 105, 108, 110, 0, 7, 34, 20, 20, 39, 31, 31, 44, 38, 39, 50,
+    44, 47, 54, 50, 54, 59, 56, 60, 64, 62, 67, 69, 68, 73, 74, 74, 80, 79, 80, 86, 85, 88, 92, 92, 95, 99, 98, 102, 105, 104, 110, 0,
+    3, 18, 29, 18, 25, 39, 30, 32, 43, 39, 38, 46, 47, 44, 50, 53, 50, 54, 59, 56, 58, 64, 62, 63, 68, 68, 68, 73, 74, 73, 77, 79,
+    79, 82, 85, 84, 87, 91, 90, 92, 96, 96, 98, 102, 102, 103, 108, 109, 109, 0, 0, 9, 32, 22, 19, 27, 38, 31, 31, 39, 43, 39, 42, 49,
+    48, 47, 51, 56, 54, 55, 60, 62, 61, 63, 68, 68, 68, 71, 75, 74, 76, 80, 82, 82, 85, 88, 89, 89, 93, 96, 96, 98, 102, 104, 104, 108,
+    0, 7, 43, 17, 23, 40, 27, 36, 41, 36, 47, 45, 44, 54, 49, 53, 59, 55, 61, 62, 62, 68, 67, 69, 74, 72, 77, 79, 79, 84, 84, 86,
+    91, 90, 94, 97, 97, 102, 103, 104, 109, 108, 0, 3, 25, 22, 18, 32, 34, 29, 39, 42, 38, 46, 48, 45, 52, 54, 52, 58, 60, 58, 64, 65,
+    64, 70, 71, 70, 76, 77, 77, 82, 83, 83, 88, 90, 90, 94, 96, 97, 101, 102, 104, 109, 110, 0, 1, 14, 34, 19, 22, 36, 34, 31, 39, 45,
+    40, 43, 51, 49, 49, 56, 57, 56, 60, 65, 63, 65, 71, 71, 71, 76, 78, 78, 81, 86, 85, 87, 93, 93, 94, 99, 102, 102, 105, 109, 109, 1,
+    0, 8, 26, 28, 21, 25, 37, 38, 34, 38, 46, 47, 45, 48, 55, 55, 54, 58, 64, 63, 63, 68, 72, 72, 73, 78, 81, 81, 83, 87, 91, 91,
+    93, 98, 100, 101, 104, 108, 0, 4, 34, 20, 21, 41, 32, 33, 48, 41, 44, 54, 49, 53, 61, 57, 62, 67, 65, 71, 74, 74, 80, 82, 83, 89,
+    90, 92, 99, 99, 102, 109, 108, 2, 0, 3, 9, 18, 30, 32, 28, 28, 33, 40, 45, 44, 44, 46, 51, 56, 58, 58, 59, 62, 67, 71, 72, 72,
+    75, 79, 84, 86, 87, 89, 93, 97, 101, 102, 103, 0, 1, 11, 32, 28, 24, 30, 43, 40, 38, 44, 52, 49, 50, 57, 61, 59, 62, 68, 71, 70,
+    73, 79, 81, 81, 86, 91, 91, 93, 98, 102, 104, 106, 0, 6, 36, 24, 24, 44, 36, 37, 52, 46, 48, 59, 55, 58, 67, 63, 68, 75, 72, 78,
+    83, 82, 88, 92, 92, 99, 101, 102, 110, 0, 4, 21, 33, 23, 30, 46, 38, 40, 52, 50, 49, 58, 60, 59, 66, 70, 69, 74, 80, 79, 82, 89,
+    90, 92, 99, 101, 102, 109, 0, 2, 13, 37, 28, 26, 34, 46, 41, 42, 51, 56, 53, 57, 65, 66, 66, 72, 78, 78, 80, 87, 91, 91, 95, 102,
+    104, 106, 0, 0, 8, 22, 37, 28, 28, 36, 47, 46, 44, 49, 58, 60, 59, 63, 70, 74, 74, 77, 84, 89, 90, 93, 99, 105, 107, 0, 7, 35,
+    26, 26, 44, 40, 40, 55, 52, 53, 65, 62, 65, 75, 73, 77, 86, 85, 90, 97, 97, 103, 109, 110, 0, 4, 21, 36, 26, 33, 49, 43, 45, 57,
+    58, 57, 66, 71, 70, 77, 85, 84, 89, 98, 99, 102, 0, 3, 14, 37, 31, 29, 37, 51, 46, 47, 56, 63, 61, 65, 74, 78, 78, 83, 92, 93,
+    96, 103, 0, 8, 39, 27, 29, 49, 42, 45, 60, 55, 59, 71, 67, 73, 82, 81, 88, 95, 95, 104, 108, 0, 6, 24, 36, 28, 36, 53, 45, 49,
+    63, 61, 63, 74, 77, 78, 87, 93, 94, 101, 109, 0, 14, 36, 25, 45, 41, 45, 61, 53, 67, 67, 70, 82, 79, 91, 92, 97, 107, 107, 0, 2,
+    10, 23, 42, 37, 36, 43, 54, 60, 59, 63, 72, 81, 83, 86, 94, 103, 0, 5, 17, 44, 35, 34, 45, 59, 55, 58, 70, 77, 76, 83, 94, 99,
+    100, 0, 5, 17, 41, 37, 36, 45, 60, 59, 60, 71, 82, 82, 87, 98, 106, 0, 4, 16, 37, 40, 37, 44, 59, 63, 63, 70, 83, 87, 90, 99,
+    0, 5, 19, 47, 37, 38, 50, 66, 62, 67, 80, 89, 90, 98, 0, 5, 18, 44, 40, 40, 50, 67, 66, 69, 82, 94, 96, 0, 5, 17, 40, 43,
+    41, 50, 66, 71, 73, 83, 97, 0, 6, 21, 50, 40, 43, 56, 73, 70, 77, 92, 102, 0, 6, 20, 48, 43, 44, 57, 75, 75, 80, 95, 0, 6,
+    20, 45, 46, 46, 57, 76, 80, 85, 0, 5, 16, 33, 54, 51, 56, 68, 86, 94, 0, 6, 19, 40, 54, 51, 60, 77, 93, 0, 5, 14, 27, 45,
+    61, 64, 71, 84, 0, 40, 28, 51, 53, 67, 82, 88, 0, 40, 29, 52, 56, 70, 87, 93, 0, 40, 30, 54, 58, 73, 92, 0, 41, 31, 55, 61,
+    77, 97, 0, 42, 32, 57, 64, 81, 0, 42, 34, 60, 68, 86, 0, 43, 35, 62, 71, 90, 0, 44, 37, 64, 76, 0, 44, 38, 67, 80, 0, 53,
+    39, 82, 81, 0, 56, 41, 88, 0, 51, 44, 86, 0, 11, 27, 48, 0, 12, 29, 52, 0, 13, 32, 0, 14, 36, 0, 16, 39, 0, 17, 43, 0,
+    19, 47, 0, 9, 25, 52, 42, 41, 50, 60, 53, 55, 63, 64, 60, 64, 71, 68, 67, 72, 74, 71, 73, 78, 77, 76, 79, 82, 80, 81, 85, 85,
+    84, 86, 89, 88, 88, 91, 92, 91, 93, 96, 96, 96, 98, 100, 99, 101, 104, 104, 104, 106, 108, 108, 109, 0, 18, 49, 36, 50, 53, 51, 65, 57,
+    64, 66, 64, 72, 68, 71, 74, 71, 78, 74, 77, 79, 77, 82, 80, 82, 84, 82, 86, 85, 86, 88, 87, 90, 89, 90, 92, 91, 94, 93, 94, 96,
+    95, 97, 96, 98, 99, 98, 101, 101, 102, 103, 102, 105, 104, 106, 107, 106, 109, 108, 109, 0, 15, 48, 39, 42, 60, 52, 55, 66, 59, 63, 70, 65,
+    70, 73, 70, 76, 76, 75, 81, 79, 80, 84, 83, 85, 88, 86, 89, 91, 90, 94, 94, 94, 98, 98, 99, 102, 101, 104, 106, 106, 108, 110, 0, 13,
+    34, 47, 40, 48, 60, 53, 56, 65, 61, 62, 69, 67, 66, 72, 72, 71, 75, 77, 75, 78, 80, 79, 81, 84, 82, 84, 87, 86, 87, 91, 90, 90,
+    94, 94, 94, 97, 97, 97, 100, 101, 101, 103, 105, 105, 107, 108, 109, 0, 11, 26, 49, 43, 42, 50, 58, 53, 54, 62, 62, 60, 63, 68, 66, 65,
+    70, 71, 69, 71, 74, 74, 73, 76, 77, 76, 77, 80, 79, 79, 80, 82, 81, 82, 84, 84, 83, 85, 87, 86, 86, 88, 89, 88, 89, 91, 90, 90,
+    92, 93, 92, 93, 95, 94, 94, 95, 96, 96, 96, 98, 98, 98, 98, 100, 100, 100, 101, 102, 101, 102, 103, 103, 103, 105, 106, 105, 106, 107, 107, 107,
+    108, 109, 108, 109, 0, 10, 21, 37, 49, 43, 43, 50, 57, 54, 53, 57, 63, 61, 60, 62, 67, 67, 65, 67, 70, 71, 69, 70, 73, 74, 73, 73,
+    76, 77, 76, 76, 79, 80, 79, 79, 81, 82, 81, 82, 83, 85, 84, 84, 85, 87, 86, 86, 87, 89, 89, 88, 89, 91, 91, 90, 92, 93, 93, 92,
+    93, 95, 95, 94, 95, 96, 96, 96, 97, 98, 98, 98, 98, 100, 100, 100, 100, 101, 102, 102, 102, 103, 104, 103, 104, 105, 105, 105, 105, 106, 107, 107,
+    107, 108, 108, 109, 0, 14, 37, 45, 40, 50, 58, 52, 57, 65, 59, 62, 69, 65, 67, 73, 70, 71, 76, 74, 74, 79, 77, 77, 82, 81, 81, 84,
+    84, 84, 87, 87, 87, 90, 90, 89, 92, 93, 92, 94, 96, 95, 97, 98, 98, 100, 101, 101, 103, 104, 104, 105, 107, 107, 108, 255, 109, 0, 12, 28,
+    52, 42, 42, 53, 57, 52, 56, 64, 61, 60, 65, 67, 64, 67, 71, 69, 69, 73, 74, 72, 74, 77, 76, 76, 79, 79, 78, 80, 82, 81, 81, 84,
+    84, 83, 85, 87, 86, 86, 89, 88, 88, 90, 91, 90, 91, 93, 92, 92, 94, 95, 94, 95, 96, 96, 96, 98, 98, 98, 99, 100, 101, 100, 101, 102,
+    101, 103, 104, 103, 104, 105, 105, 105, 106, 107, 107, 107, 109, 109, 109, 110, 0, 20, 54, 37, 48, 55, 50, 63, 58, 60, 68, 63, 69, 69, 68, 75,
+    71, 75, 76, 75, 80, 78, 79, 82, 80, 84, 83, 84, 87, 85, 88, 89, 88, 92, 90, 92, 94, 93, 96, 95, 96, 98, 97, 100, 100, 101, 103, 102,
+    104, 105, 105, 107, 107, 109, 109, 109, 0, 16, 45, 41, 41, 56, 53, 52, 63, 60, 60, 69, 66, 66, 73, 70, 72, 78, 75, 77, 81, 79, 82, 85,
+    84, 87, 89, 88, 92, 93, 93, 96, 97, 97, 101, 102, 103, 106, 107, 108, 0, 13, 32, 50, 39, 44, 57, 53, 52, 60, 62, 58, 63, 67, 64, 66,
+    71, 69, 69, 74, 74, 72, 76, 78, 76, 78, 81, 79, 80, 84, 83, 83, 86, 86, 85, 88, 89, 88, 90, 92, 91, 92, 94, 94, 94, 97, 97, 97,
+    99, 100, 100, 101, 103, 103, 103, 105, 107, 105, 108, 108, 108, 110, 0, 11, 24, 44, 44, 40, 45, 55, 54, 51, 56, 62, 59, 59, 63, 66, 64, 65,
+    69, 70, 68, 70, 73, 73, 72, 74, 77, 76, 76, 78, 80, 79, 80, 82, 83, 82, 83, 86, 86, 85, 87, 89, 88, 88, 90, 91, 91, 91, 94, 94,
+    94, 94, 96, 97, 96, 98, 100, 99, 99, 101, 102, 102, 102, 104, 104, 104, 105, 107, 107, 107, 108, 109, 109, 110, 0, 11, 20, 31, 46, 49, 44, 45,
+    51, 58, 57, 55, 57, 62, 65, 64, 63, 65, 69, 70, 69, 69, 72, 75, 75, 74, 75, 78, 80, 80, 80, 81, 84, 84, 84, 85, 87, 89, 89, 89,
+    90, 92, 93, 93, 94, 95, 97, 98, 98, 99, 101, 102, 102, 103, 104, 106, 106, 107, 108, 109, 0, 15, 36, 51, 41, 47, 63, 55, 55, 66, 64, 62,
+    69, 72, 68, 72, 77, 74, 76, 82, 80, 80, 85, 85, 85, 89, 91, 89, 93, 96, 94, 97, 100, 100, 101, 105, 105, 106, 0, 13, 28, 52, 45, 42,
+    49, 61, 55, 54, 61, 65, 61, 62, 68, 69, 66, 69, 74, 72, 71, 75, 77, 75, 76, 80, 80, 79, 81, 84, 83, 82, 85, 87, 85, 86, 89, 89,
+    89, 90, 92, 92, 92, 94, 95, 94, 95, 98, 98, 97, 98, 100, 100, 100, 102, 103, 102, 103, 105, 106, 105, 106, 108, 108, 0, 11, 22, 37, 52, 44,
+    42, 48, 58, 57, 53, 56, 63, 64, 61, 62, 67, 70, 68, 68, 71, 74, 73, 73, 75, 79, 78, 77, 79, 82, 83, 82, 83, 86, 87, 86, 87, 89,
+    91, 91, 91, 93, 95, 95, 95, 97, 99, 99, 99, 100, 102, 103, 103, 104, 106, 107, 107, 108, 110, 0, 16, 40, 45, 39, 50, 59, 51, 57, 65, 59,
+    62, 70, 65, 67, 73, 70, 71, 77, 74, 75, 80, 78, 78, 83, 82, 82, 86, 85, 85, 89, 88, 88, 91, 92, 91, 94, 95, 94, 97, 98, 97, 100,
+    101, 100, 102, 104, 103, 105, 107, 106, 108, 110, 109, 0, 13, 29, 55, 40, 41, 53, 57, 51, 55, 64, 60, 59, 66, 68, 64, 67, 73, 70, 70, 75,
+    76, 74, 76, 80, 78, 78, 82, 83, 81, 84, 86, 85, 85, 89, 89, 88, 90, 92, 91, 92, 94, 94, 94, 96, 98, 97, 98, 100, 100, 100, 102, 103,
+    102, 104, 106, 105, 106, 108, 108, 107, 109, 0, 11, 23, 41, 48, 40, 43, 52, 58, 53, 53, 60, 64, 61, 62, 67, 70, 68, 69, 73, 76, 74, 75,
+    79, 82, 80, 81, 85, 87, 86, 88, 91, 93, 92, 94, 97, 99, 99, 100, 103, 105, 105, 108, 0, 10, 18, 29, 45, 45, 40, 42, 48, 56, 54, 52,
+    54, 59, 62, 60, 60, 63, 67, 68, 66, 67, 70, 73, 72, 72, 74, 77, 78, 77, 78, 80, 82, 83, 82, 83, 86, 87, 87, 87, 89, 91, 92, 91,
+    92, 94, 96, 96, 96, 97, 99, 100, 100, 101, 102, 104, 105, 105, 106, 107, 109, 109, 109, 0, 13, 29, 53, 39, 40, 53, 55, 50, 56, 64, 59, 60,
+    68, 68, 66, 70, 75, 72, 74, 80, 79, 79, 83, 86, 84, 87, 91, 91, 91, 95, 97, 97, 100, 103, 103, 104, 108, 110, 110, 0, 11, 22, 40, 45,
+    38, 41, 51, 55, 50, 52, 59, 61, 58, 59, 65, 67, 64, 66, 71, 71, 70, 71, 75, 76, 75, 76, 80, 80, 79, 81, 84, 84, 84, 86, 88, 88,
+    88, 90, 92, 92, 92, 94, 96, 96, 96, 98, 100, 99, 100, 102, 103, 103, 104, 106, 107, 107, 107, 109, 0, 9, 17, 28, 44, 43, 39, 41, 48, 55,
+    53, 51, 54, 60, 63, 61, 62, 65, 70, 70, 69, 71, 75, 78, 77, 78, 81, 84, 86, 85, 87, 91, 93, 93, 94, 96, 100, 101, 102, 104, 106, 110,
+    0, 12, 29, 50, 36, 40, 54, 51, 48, 56, 61, 56, 60, 67, 64, 64, 70, 71, 69, 73, 77, 74, 76, 81, 80, 80, 85, 85, 84, 88, 90, 89,
+    91, 95, 94, 94, 98, 99, 98, 101, 103, 103, 105, 108, 108, 108, 0, 9, 19, 36, 46, 37, 39, 48, 55, 50, 50, 57, 62, 60, 60, 65, 69, 68,
+    68, 72, 76, 75, 75, 79, 83, 83, 83, 87, 90, 90, 91, 95, 97, 98, 98, 102, 105, 106, 107, 110, 0, 13, 37, 39, 34, 46, 52, 46, 53, 60,
+    54, 59, 65, 60, 65, 70, 66, 69, 74, 71, 74, 78, 76, 78, 82, 80, 82, 86, 84, 86, 90, 88, 90, 93, 92, 93, 97, 96, 97, 101, 100, 101,
+    104, 103, 104, 107, 107, 108, 0, 11, 26, 50, 35, 37, 50, 51, 47, 52, 61, 56, 57, 64, 64, 62, 67, 71, 68, 70, 76, 75, 74, 79, 81, 79,
+    82, 86, 85, 85, 89, 90, 89, 92, 95, 94, 95, 99, 99, 99, 102, 104, 103, 105, 108, 108, 108, 0, 9, 19, 38, 42, 35, 39, 49, 53, 49, 51,
+    59, 61, 58, 60, 67, 68, 67, 69, 75, 76, 75, 78, 82, 83, 83, 86, 90, 91, 91, 94, 98, 98, 99, 102, 106, 106, 107, 0, 14, 45, 34, 35,
+    54, 46, 47, 61, 54, 56, 67, 61, 64, 72, 67, 71, 77, 73, 78, 81, 79, 85, 86, 85, 91, 91, 91, 97, 96, 97, 103, 102, 104, 108, 108, 0,
+    11, 30, 42, 33, 40, 55, 46, 48, 59, 56, 55, 63, 64, 62, 67, 71, 68, 72, 76, 74, 76, 81, 80, 81, 86, 85, 85, 90, 90, 90, 94, 95,
+    95, 98, 100, 99, 102, 105, 104, 106, 109, 109, 0, 9, 21, 45, 37, 34, 42, 54, 48, 48, 56, 60, 56, 59, 66, 66, 64, 68, 73, 71, 72, 77,
+    79, 78, 80, 85, 85, 84, 88, 91, 90, 92, 96, 97, 97, 99, 102, 103, 103, 106, 109, 108, 0, 15, 55, 31, 37, 55, 43, 52, 57, 52, 63, 61,
+    61, 71, 66, 70, 76, 72, 78, 79, 79, 85, 84, 86, 91, 88, 93, 95, 94, 99, 99, 101, 105, 104, 108, 255, 110, 0, 12, 37, 35, 32, 47, 49,
+    45, 55, 57, 54, 62, 64, 61, 68, 71, 68, 74, 76, 74, 80, 82, 80, 86, 87, 86, 91, 92, 92, 96, 97, 97, 101, 102, 102, 106, 107, 108, 0,
+    9, 25, 47, 33, 36, 51, 49, 46, 54, 60, 56, 59, 67, 65, 65, 71, 73, 71, 76, 80, 78, 80, 86, 85, 85, 90, 92, 91, 94, 98, 98, 99,
+    104, 104, 105, 109, 0, 7, 18, 37, 40, 34, 38, 50, 51, 48, 51, 60, 60, 58, 62, 69, 69, 68, 72, 77, 77, 77, 81, 85, 84, 85, 89, 92,
+    92, 93, 97, 100, 100, 102, 106, 108, 108, 0, 13, 44, 32, 34, 54, 46, 47, 62, 55, 58, 69, 63, 68, 75, 71, 77, 81, 79, 85, 88, 87, 93,
+    95, 95, 101, 102, 103, 109, 109, 0, 6, 11, 18, 28, 41, 43, 39, 40, 44, 51, 57, 56, 56, 58, 63, 68, 70, 69, 70, 73, 78, 81, 81, 82,
+    84, 88, 91, 93, 94, 95, 99, 102, 105, 106, 107, 0, 8, 20, 43, 39, 36, 42, 55, 52, 51, 57, 65, 63, 63, 70, 74, 72, 74, 80, 83, 81,
+    85, 90, 91, 91, 95, 100, 99, 101, 105, 108, 109, 0, 13, 45, 34, 35, 55, 48, 49, 64, 58, 60, 72, 67, 71, 79, 75, 80, 86, 84, 89, 93,
+    92, 98, 101, 100, 107, 108, 109, 0, 11, 30, 43, 34, 41, 57, 49, 52, 64, 61, 61, 70, 72, 70, 77, 81, 79, 84, 90, 88, 91, 97, 97, 99,
+    105, 106, 107, 0, 8, 21, 46, 38, 36, 45, 57, 52, 53, 62, 67, 64, 67, 76, 76, 76, 81, 87, 86, 88, 94, 97, 97, 101, 107, 108, 109, 0,
+    7, 16, 31, 46, 38, 38, 46, 57, 56, 55, 59, 68, 70, 69, 72, 79, 83, 82, 84, 90, 95, 95, 97, 102, 107, 109, 0, 12, 42, 34, 35, 54,
+    50, 50, 64, 61, 62, 74, 72, 74, 84, 81, 85, 93, 91, 95, 102, 101, 106, 0, 10, 28, 44, 34, 41, 58, 52, 54, 66, 67, 66, 74, 80, 78,
+    84, 91, 90, 93, 102, 102, 104, 0, 8, 20, 45, 39, 37, 46, 59, 55, 56, 64, 71, 69, 72, 80, 83, 83, 87, 95, 96, 97, 103, 0, 13, 45,
+    34, 36, 57, 50, 53, 68, 62, 66, 78, 74, 79, 88, 85, 92, 98, 97, 104, 108, 0, 10, 30, 43, 35, 44, 60, 53, 57, 70, 68, 69, 80, 82,
+    82, 90, 95, 95, 101, 108, 0, 18, 41, 31, 52, 48, 52, 68, 60, 73, 72, 75, 87, 83, 94, 94, 98, 107, 105, 0, 6, 15, 29, 48, 43, 43,
+    49, 61, 66, 65, 68, 76, 84, 85, 86, 93, 101, 0, 8, 22, 50, 41, 40, 51, 65, 60, 63, 74, 80, 79, 84, 94, 97, 98, 0, 8, 21, 46,
+    43, 41, 50, 66, 63, 65, 74, 84, 83, 86, 96, 103, 0, 8, 20, 42, 45, 42, 49, 63, 67, 66, 72, 84, 87, 88, 96, 0, 8, 23, 51, 42,
+    43, 55, 70, 65, 69, 81, 88, 88, 95, 0, 8, 22, 48, 44, 44, 54, 70, 68, 71, 81, 92, 92, 0, 8, 21, 44, 47, 45, 53, 69, 72, 73,
+    81, 94, 0, 9, 24, 54, 44, 46, 59, 74, 71, 76, 89, 97, 0, 9, 24, 52, 46, 47, 59, 76, 74, 78, 91, 0, 8, 23, 48, 49, 49, 59,
+    76, 78, 81, 0, 7, 19, 36, 57, 53, 56, 67, 82, 89, 0, 8, 21, 43, 57, 53, 60, 75, 89, 0, 7, 16, 30, 47, 62, 62, 67, 78, 0,
+    42, 31, 53, 55, 67, 81, 84, 0, 42, 32, 55, 57, 70, 84, 88, 0, 43, 33, 56, 59, 72, 87, 0, 43, 34, 57, 61, 74, 91, 0, 43, 34,
+    58, 63, 77, 0, 44, 35, 60, 66, 80, 0, 45, 37, 62, 68, 84, 0, 45, 38, 63, 71, 0, 45, 39, 65, 75, 0, 54, 40, 79, 74, 0, 58,
+    41, 84, 0, 52, 43, 81, 0, 11, 25, 41, 0, 12, 26, 44, 0, 13, 28, 0, 14, 31, 0, 15, 33, 0, 16, 35, 0, 17, 38, 0, 14, 33,
+    62, 54, 56, 67, 79, 74, 77, 87, 89, 88, 91, 99, 97, 97, 103, 107, 104, 107, 0, 23, 56, 46, 63, 68, 68, 84, 78, 86, 90, 89, 99, 95,
+    100, 103, 102, 109, 107, 0, 19, 56, 49, 55, 75, 70, 74, 87, 83, 88, 95, 92, 99, 102, 100, 107, 108, 108, 0, 17, 42, 57, 53, 64, 78, 73,
+    78, 88, 86, 88, 96, 96, 96, 103, 104, 103, 108, 255, 109, 0, 15, 34, 60, 57, 58, 69, 79, 75, 78, 87, 89, 88, 92, 98, 97, 98, 103, 105,
+    102, 106, 0, 14, 29, 48, 63, 59, 62, 71, 80, 79, 79, 85, 91, 91, 91, 94, 99, 100, 99, 102, 106, 106, 106, 108, 0, 19, 46, 57, 54, 67,
+    78, 73, 80, 90, 86, 90, 98, 95, 98, 105, 103, 104, 255, 108, 0, 17, 37, 64, 57, 60, 73, 79, 76, 81, 90, 89, 89, 96, 99, 97, 100, 106,
+    105, 105, 109, 255, 110, 0, 25, 63, 49, 64, 73, 71, 86, 83, 86, 96, 91, 100, 99, 100, 108, 105, 109, 0, 21, 54, 54, 56, 75, 74, 75, 88,
+    87, 88, 98, 96, 98, 107, 104, 106, 0, 19, 42, 63, 56, 63, 79, 76, 77, 87, 90, 88, 94, 99, 98, 100, 106, 104, 105, 0, 17, 34, 58, 61,
+    60, 67, 79, 80, 79, 85, 92, 91, 91, 96, 101, 99, 100, 105, 108, 106, 108, 0, 16, 29, 43, 61, 67, 65, 68, 75, 84, 85, 84, 87, 92, 97,
+    97, 97, 100, 104, 107, 106, 107, 109, 0, 20, 45, 64, 57, 66, 84, 78, 80, 93, 93, 91, 100, 103, 101, 106, 255, 109, 0, 18, 37, 65, 61, 61,
+    71, 84, 80, 81, 89, 95, 92, 94, 102, 102, 101, 104, 110, 109, 109, 0, 17, 32, 50, 69, 63, 65, 72, 84, 84, 83, 86, 94, 97, 95, 97, 102,
+    106, 105, 105, 110, 0, 21, 50, 59, 57, 70, 81, 75, 84, 93, 88, 93, 102, 98, 101, 108, 106, 107, 0, 19, 40, 69, 58, 62, 76, 82, 78, 84,
+    94, 92, 92, 99, 102, 100, 103, 110, 108, 108, 0, 17, 34, 56, 67, 62, 66, 78, 85, 81, 84, 92, 97, 95, 97, 103, 107, 105, 106, 0, 16, 29,
+    45, 64, 67, 64, 68, 76, 86, 85, 84, 87, 93, 98, 96, 97, 101, 105, 106, 105, 106, 110, 0, 19, 41, 69, 58, 63, 78, 82, 79, 86, 96, 92,
+    94, 103, 104, 102, 107, 255, 110, 0, 17, 34, 57, 65, 61, 66, 78, 84, 81, 83, 92, 95, 93, 95, 102, 104, 102, 104, 109, 255, 109, 0, 16, 29,
+    45, 65, 67, 65, 69, 77, 87, 85, 85, 89, 96, 100, 98, 99, 103, 109, 109, 108, 0, 20, 42, 67, 57, 63, 80, 79, 78, 88, 94, 90, 94, 103,
+    100, 101, 108, 109, 107, 0, 17, 33, 55, 68, 62, 66, 77, 86, 82, 84, 91, 99, 96, 96, 103, 106, 106, 107, 0, 22, 52, 58, 57, 71, 80, 75,
+    85, 92, 87, 94, 101, 97, 102, 108, 104, 108, 0, 19, 41, 69, 58, 62, 78, 80, 78, 85, 95, 91, 93, 101, 102, 100, 105, 110, 107, 109, 0, 17,
+    34, 57, 65, 61, 67, 79, 84, 81, 85, 93, 97, 95, 97, 105, 106, 105, 108, 0, 23, 61, 54, 58, 80, 75, 77, 92, 87, 90, 101, 97, 100, 108,
+    104, 109, 0, 20, 46, 62, 56, 66, 83, 76, 80, 92, 90, 90, 99, 100, 98, 104, 108, 105, 109, 0, 18, 37, 66, 60, 61, 71, 84, 79, 81, 90,
+    94, 91, 95, 100, 103, 101, 106, 255, 108, 110, 0, 25, 71, 51, 61, 82, 71, 82, 89, 85, 97, 96, 96, 106, 102, 106, 255, 110, 0, 22, 54, 56,
+    56, 73, 78, 75, 87, 90, 87, 96, 99, 97, 104, 107, 104, 0, 19, 42, 67, 57, 63, 79, 79, 78, 86, 94, 89, 94, 102, 100, 100, 107, 109, 106,
+    0, 17, 34, 58, 64, 60, 67, 80, 83, 80, 84, 94, 94, 93, 96, 104, 104, 103, 106, 0, 23, 61, 53, 58, 80, 74, 77, 93, 87, 90, 102, 97,
+    101, 109, 106, 0, 14, 26, 37, 50, 66, 69, 67, 69, 75, 82, 89, 88, 88, 91, 96, 101, 104, 103, 103, 107, 0, 17, 35, 62, 62, 60, 69, 83,
+    82, 81, 88, 96, 94, 96, 102, 106, 105, 108, 0, 23, 60, 53, 58, 80, 75, 77, 93, 88, 91, 104, 98, 103, 255, 108, 0, 20, 45, 62, 56, 66,
+    84, 77, 81, 94, 92, 92, 101, 103, 102, 108, 0, 18, 37, 66, 60, 61, 71, 85, 81, 82, 92, 98, 95, 99, 107, 109, 107, 0, 16, 31, 50, 69,
+    63, 65, 73, 85, 85, 84, 89, 98, 101, 100, 103, 0, 22, 58, 54, 57, 78, 76, 77, 93, 90, 91, 104, 102, 103, 0, 20, 44, 64, 57, 66, 84,
+    79, 82, 94, 95, 95, 104, 109, 107, 0, 18, 36, 64, 61, 61, 71, 86, 82, 84, 92, 100, 97, 100, 109, 0, 23, 61, 53, 58, 81, 75, 79, 95,
+    90, 94, 106, 102, 106, 0, 20, 46, 62, 57, 67, 85, 79, 83, 97, 95, 96, 106, 107, 109, 0, 28, 57, 50, 73, 71, 76, 94, 85, 99, 98, 101,
+    255, 109, 0, 16, 30, 48, 69, 66, 66, 74, 86, 91, 90, 93, 102, 109, 110, 0, 18, 37, 68, 61, 62, 74, 88, 85, 88, 99, 105, 105, 109, 0,
+    18, 36, 64, 63, 63, 73, 89, 87, 89, 99, 107, 107, 108, 0, 17, 35, 60, 65, 63, 71, 86, 90, 89, 97, 0, 18, 38, 69, 62, 64, 77, 93,
+    88, 92, 104, 0, 18, 37, 66, 64, 64, 75, 92, 91, 93, 105, 0, 17, 35, 61, 66, 65, 74, 90, 94, 95, 103, 0, 18, 38, 71, 63, 66, 79,
+    95, 92, 97, 110, 0, 18, 38, 68, 65, 66, 78, 95, 93, 97, 0, 18, 36, 64, 67, 67, 77, 95, 97, 101, 0, 17, 32, 52, 74, 71, 74, 86,
+    102, 108, 0, 17, 35, 58, 73, 69, 77, 93, 107, 0, 16, 29, 44, 63, 78, 79, 85, 93, 0, 49, 42, 67, 71, 85, 100, 106, 0, 50, 43, 69,
+    73, 88, 103, 109, 0, 50, 44, 69, 75, 90, 107, 0, 50, 45, 71, 77, 93, 0, 51, 45, 72, 79, 96, 0, 51, 46, 74, 82, 99, 0, 52, 47,
+    75, 85, 103, 0, 52, 48, 77, 88, 0, 52, 50, 79, 92, 0, 61, 50, 93, 91, 0, 64, 52, 98, 0, 58, 54, 95, 0, 17, 32, 50, 0, 17,
+    33, 51, 0, 18, 35, 0, 18, 36, 0, 19, 38, 0, 19, 40, 0, 20, 43, 0, 14, 35, 66, 60, 61, 71, 80, 71, 70, 78, 77, 71, 74, 80,
+    77, 75, 79, 81, 78, 79, 83, 82, 81, 84, 86, 84, 85, 88, 88, 87, 89, 92, 90, 91, 94, 95, 93, 95, 98, 97, 97, 99, 101, 100, 102, 104,
+    104, 104, 107, 108, 108, 109, 0, 24, 59, 50, 69, 73, 71, 84, 74, 78, 79, 75, 82, 76, 79, 81, 78, 84, 80, 82, 84, 82, 86, 84, 86, 87,
+    85, 89, 87, 89, 90, 89, 92, 91, 92, 93, 92, 95, 94, 95, 96, 95, 98, 96, 98, 99, 98, 101, 100, 101, 103, 102, 104, 104, 105, 106, 105, 107,
+    107, 108, 109, 108, 0, 21, 58, 54, 61, 80, 71, 72, 80, 72, 75, 80, 74, 78, 80, 77, 81, 81, 80, 85, 83, 83, 87, 85, 87, 90, 88, 91,
+    93, 92, 95, 95, 95, 99, 98, 99, 103, 102, 104, 106, 105, 108, 110, 0, 18, 45, 62, 59, 67, 77, 68, 69, 76, 71, 70, 76, 74, 72, 77, 77,
+    75, 79, 80, 78, 81, 83, 81, 83, 86, 84, 85, 88, 87, 88, 91, 90, 91, 94, 94, 94, 97, 97, 97, 99, 100, 100, 102, 103, 103, 105, 106, 106,
+    109, 0, 17, 38, 66, 62, 60, 66, 72, 65, 64, 70, 70, 66, 68, 73, 70, 69, 73, 74, 72, 73, 76, 75, 74, 77, 78, 76, 77, 80, 79, 78,
+    80, 82, 81, 81, 83, 83, 82, 84, 85, 84, 84, 86, 87, 86, 87, 88, 88, 88, 89, 90, 89, 90, 91, 91, 90, 92, 93, 92, 92, 94, 94, 93,
+    94, 95, 95, 95, 96, 96, 96, 97, 98, 98, 98, 99, 100, 99, 100, 101, 100, 100, 101, 102, 102, 102, 103, 103, 103, 104, 104, 104, 105, 106, 106, 106,
+    107, 0, 16, 33, 54, 68, 60, 58, 62, 68, 63, 60, 63, 68, 66, 64, 66, 69, 69, 67, 68, 72, 72, 70, 71, 74, 74, 73, 73, 76, 76, 75,
+    75, 77, 78, 77, 77, 79, 80, 79, 79, 81, 82, 81, 81, 83, 84, 83, 83, 84, 85, 85, 84, 85, 87, 86, 86, 87, 88, 88, 88, 88, 89, 89,
+    88, 89, 91, 91, 90, 91, 92, 92, 92, 92, 93, 93, 93, 93, 94, 95, 95, 95, 96, 96, 96, 96, 97, 97, 97, 97, 98, 98, 98, 98, 99, 100,
+    100, 0, 20, 50, 62, 58, 66, 72, 63, 66, 72, 65, 68, 73, 69, 70, 75, 72, 72, 77, 75, 75, 79, 77, 77, 81, 80, 80, 83, 83, 82, 85,
+    85, 85, 87, 88, 87, 89, 90, 89, 91, 93, 92, 94, 95, 94, 96, 97, 96, 98, 100, 99, 100, 102, 102, 103, 105, 104, 105, 107, 107, 108, 255, 110,
+    0, 19, 41, 69, 59, 57, 65, 67, 60, 62, 69, 65, 63, 68, 69, 66, 68, 72, 70, 69, 73, 73, 72, 73, 76, 74, 74, 77, 77, 76, 78, 80,
+    78, 79, 81, 81, 80, 82, 83, 82, 82, 84, 84, 84, 85, 86, 85, 86, 88, 87, 87, 88, 89, 88, 89, 90, 90, 90, 91, 92, 91, 92, 93, 93,
+    93, 94, 94, 94, 95, 96, 95, 96, 96, 97, 96, 98, 98, 98, 98, 99, 99, 99, 100, 101, 100, 101, 102, 102, 102, 103, 103, 103, 104, 104, 104, 105,
+    0, 27, 68, 54, 64, 68, 60, 71, 65, 65, 72, 66, 71, 71, 69, 76, 71, 75, 76, 74, 79, 76, 78, 81, 78, 82, 81, 81, 85, 82, 85, 85,
+    85, 88, 86, 88, 89, 89, 92, 90, 92, 93, 92, 95, 94, 95, 97, 96, 98, 98, 98, 101, 100, 102, 102, 102, 104, 104, 105, 107, 106, 108, 108, 110,
+    255, 110, 0, 23, 59, 58, 56, 68, 62, 59, 68, 64, 63, 71, 67, 67, 73, 70, 71, 77, 74, 76, 80, 77, 80, 83, 81, 84, 86, 85, 88, 90,
+    89, 92, 93, 93, 96, 97, 98, 101, 101, 102, 106, 106, 107, 0, 21, 46, 66, 53, 54, 65, 58, 56, 63, 63, 59, 63, 67, 63, 65, 70, 67, 67,
+    71, 71, 70, 73, 74, 72, 74, 77, 75, 76, 79, 78, 78, 81, 81, 80, 82, 84, 82, 84, 86, 85, 85, 88, 87, 87, 89, 90, 89, 91, 92, 92,
+    93, 94, 94, 94, 96, 97, 96, 98, 99, 99, 100, 101, 101, 102, 103, 103, 104, 105, 106, 106, 108, 109, 108, 110, 0, 20, 39, 60, 56, 49, 51, 60,
+    56, 53, 57, 62, 59, 58, 62, 65, 62, 62, 66, 67, 65, 66, 70, 69, 68, 70, 72, 72, 71, 73, 75, 74, 74, 76, 77, 76, 77, 79, 79, 78,
+    79, 81, 81, 80, 82, 83, 83, 83, 85, 85, 85, 85, 87, 87, 87, 88, 90, 89, 89, 90, 91, 91, 91, 93, 93, 93, 94, 95, 95, 95, 96, 97,
+    97, 97, 98, 99, 99, 99, 101, 101, 101, 102, 103, 103, 103, 104, 105, 105, 106, 107, 107, 108, 108, 109, 109, 109, 0, 18, 34, 46, 58, 58, 51, 50,
+    54, 60, 59, 56, 57, 61, 64, 62, 61, 63, 67, 68, 66, 66, 68, 71, 71, 70, 71, 73, 75, 74, 74, 76, 78, 79, 78, 78, 80, 82, 82, 82,
+    83, 85, 86, 86, 86, 87, 89, 89, 89, 90, 91, 93, 93, 93, 94, 96, 96, 97, 97, 99, 101, 101, 101, 103, 0, 23, 50, 65, 52, 55, 68, 58,
+    57, 67, 65, 62, 68, 70, 66, 70, 75, 71, 73, 78, 76, 76, 81, 81, 80, 84, 85, 84, 87, 90, 88, 90, 94, 93, 94, 98, 98, 98, 102, 103,
+    103, 106, 109, 108, 0, 21, 41, 65, 54, 48, 53, 63, 56, 54, 60, 64, 59, 60, 66, 66, 63, 65, 70, 68, 67, 70, 72, 70, 70, 74, 74, 72,
+    74, 77, 76, 75, 78, 79, 78, 78, 81, 81, 80, 81, 83, 83, 82, 84, 85, 84, 85, 87, 87, 86, 87, 89, 89, 88, 90, 91, 90, 91, 93, 93,
+    92, 93, 95, 95, 0, 20, 35, 48, 60, 48, 45, 49, 58, 56, 52, 54, 60, 61, 58, 58, 63, 65, 63, 63, 66, 69, 67, 66, 69, 72, 71, 70,
+    72, 75, 75, 74, 75, 77, 78, 77, 78, 80, 82, 81, 81, 83, 84, 84, 84, 85, 87, 87, 87, 88, 90, 91, 91, 91, 93, 94, 94, 94, 96, 97,
+    97, 98, 99, 101, 0, 25, 53, 55, 45, 53, 60, 51, 56, 64, 56, 59, 66, 61, 63, 69, 65, 66, 71, 68, 68, 74, 71, 71, 76, 74, 74, 78,
+    77, 76, 80, 79, 79, 82, 82, 81, 84, 85, 83, 86, 87, 86, 88, 89, 88, 90, 91, 90, 92, 94, 93, 94, 96, 95, 96, 98, 98, 99, 101, 100,
+    101, 103, 103, 103, 0, 23, 42, 63, 45, 44, 53, 56, 49, 52, 61, 56, 55, 61, 63, 59, 61, 66, 64, 63, 68, 68, 66, 68, 72, 70, 69, 73,
+    73, 72, 74, 76, 75, 75, 78, 78, 77, 79, 80, 79, 80, 82, 82, 81, 83, 84, 83, 84, 86, 86, 86, 88, 88, 88, 89, 90, 90, 90, 92, 92,
+    91, 93, 95, 94, 0, 21, 34, 47, 51, 41, 42, 50, 55, 49, 49, 55, 59, 55, 56, 61, 64, 61, 61, 66, 68, 66, 67, 70, 72, 71, 72, 75,
+    77, 76, 77, 80, 82, 81, 82, 85, 87, 86, 87, 91, 92, 92, 94, 96, 98, 98, 100, 102, 104, 104, 106, 109, 0, 20, 28, 34, 47, 45, 38, 39,
+    44, 51, 49, 46, 48, 53, 56, 53, 52, 55, 59, 59, 57, 58, 61, 63, 62, 61, 63, 66, 67, 66, 66, 68, 70, 70, 69, 70, 72, 74, 73, 73,
+    74, 76, 77, 76, 77, 79, 80, 80, 80, 81, 83, 84, 83, 84, 85, 87, 87, 87, 88, 89, 90, 90, 90, 92, 0, 23, 38, 57, 39, 39, 50, 51,
+    45, 50, 58, 53, 53, 60, 60, 58, 62, 66, 63, 64, 70, 69, 68, 72, 75, 73, 75, 79, 78, 78, 82, 84, 83, 86, 89, 89, 90, 93, 94, 95,
+    98, 101, 100, 103, 106, 107, 108, 0, 20, 29, 42, 45, 35, 37, 46, 49, 43, 44, 51, 53, 49, 50, 56, 57, 54, 55, 60, 60, 58, 60, 63, 64,
+    62, 63, 67, 67, 65, 67, 70, 70, 69, 70, 73, 72, 72, 74, 76, 75, 75, 77, 78, 78, 78, 80, 81, 81, 81, 83, 84, 84, 84, 86, 87, 87,
+    87, 89, 90, 90, 90, 92, 93, 0, 18, 22, 29, 42, 39, 33, 35, 41, 48, 45, 43, 45, 51, 53, 51, 51, 54, 59, 58, 57, 59, 62, 65, 64,
+    64, 67, 70, 71, 70, 71, 75, 77, 77, 77, 80, 83, 84, 84, 86, 88, 91, 92, 92, 95, 98, 100, 101, 102, 105, 109, 110, 0, 21, 33, 49, 33,
+    34, 48, 44, 40, 47, 52, 47, 49, 57, 53, 53, 59, 59, 56, 60, 63, 61, 62, 67, 65, 65, 69, 70, 68, 71, 74, 72, 73, 77, 76, 76, 80,
+    80, 79, 82, 84, 83, 85, 88, 87, 88, 91, 91, 91, 94, 96, 95, 97, 100, 100, 100, 103, 104, 104, 107, 108, 109, 0, 18, 22, 34, 41, 31, 31,
+    39, 46, 41, 40, 46, 51, 48, 48, 52, 56, 54, 54, 58, 62, 61, 60, 64, 67, 66, 67, 70, 73, 73, 73, 77, 79, 79, 79, 83, 86, 86, 87,
+    90, 93, 93, 94, 97, 101, 102, 103, 107, 109, 0, 20, 38, 35, 28, 39, 44, 36, 43, 49, 42, 48, 53, 48, 51, 56, 52, 55, 59, 56, 58, 62,
+    59, 61, 65, 63, 64, 68, 66, 67, 71, 69, 70, 73, 72, 73, 76, 74, 75, 79, 77, 78, 81, 80, 81, 84, 83, 84, 87, 86, 87, 90, 89, 90,
+    93, 92, 93, 96, 96, 96, 99, 99, 100, 103, 0, 16, 24, 44, 27, 28, 40, 40, 35, 40, 48, 43, 43, 50, 50, 47, 51, 55, 52, 53, 58, 57,
+    56, 60, 62, 60, 62, 66, 64, 64, 68, 69, 68, 70, 73, 72, 72, 76, 76, 75, 78, 80, 79, 81, 83, 83, 83, 87, 87, 87, 89, 91, 91, 92,
+    95, 95, 96, 98, 100, 100, 102, 105, 105, 106, 0, 12, 16, 30, 33, 25, 27, 37, 40, 35, 37, 44, 46, 43, 44, 51, 51, 49, 51, 56, 57, 56,
+    58, 62, 63, 62, 65, 68, 69, 68, 71, 75, 75, 75, 78, 82, 82, 83, 86, 88, 90, 91, 94, 97, 98, 100, 103, 105, 108, 109, 0, 15, 40, 25,
+    24, 42, 33, 33, 46, 39, 41, 51, 45, 47, 54, 49, 53, 58, 54, 58, 61, 59, 64, 65, 63, 69, 69, 68, 73, 73, 73, 78, 77, 79, 83, 82,
+    85, 88, 87, 90, 93, 92, 97, 98, 99, 103, 104, 105, 109, 0, 10, 23, 32, 21, 27, 41, 31, 32, 43, 39, 38, 45, 45, 43, 48, 51, 47, 51,
+    55, 52, 54, 58, 56, 57, 62, 61, 60, 65, 65, 64, 68, 69, 68, 71, 73, 72, 74, 77, 76, 77, 81, 81, 81, 85, 85, 85, 89, 90, 90, 92,
+    95, 94, 97, 0, 6, 12, 34, 23, 20, 27, 37, 31, 30, 38, 41, 37, 39, 45, 45, 43, 46, 51, 49, 49, 53, 55, 53, 55, 59, 59, 58, 61,
+    64, 63, 64, 68, 69, 68, 70, 73, 73, 74, 77, 79, 78, 80, 83, 84, 84, 87, 89, 90, 91, 94, 0, 10, 44, 17, 22, 39, 26, 34, 39, 33,
+    44, 41, 41, 50, 44, 48, 53, 49, 54, 55, 54, 60, 58, 59, 64, 61, 65, 67, 66, 71, 70, 72, 76, 74, 77, 80, 79, 84, 84, 85, 89, 88,
+    91, 94, 94, 98, 99, 100, 0, 5, 25, 21, 16, 30, 31, 26, 35, 37, 33, 41, 42, 39, 45, 47, 44, 50, 51, 49, 54, 55, 53, 58, 59, 58,
+    62, 63, 62, 66, 67, 67, 71, 71, 71, 75, 76, 76, 80, 81, 81, 85, 86, 86, 90, 0, 1, 12, 31, 16, 18, 32, 29, 26, 33, 39, 33, 36,
+    43, 41, 40, 46, 47, 45, 49, 53, 50, 52, 57, 56, 56, 60, 62, 61, 64, 67, 66, 67, 72, 72, 72, 76, 78, 78, 80, 84, 84, 85, 2, 0,
+    6, 23, 24, 17, 21, 32, 32, 28, 31, 39, 39, 36, 39, 46, 45, 43, 47, 51, 50, 50, 53, 57, 56, 57, 60, 63, 63, 64, 67, 70, 69, 71,
+    75, 77, 77, 79, 83, 84, 0, 3, 30, 15, 16, 35, 26, 26, 40, 33, 35, 45, 39, 43, 49, 45, 50, 54, 51, 57, 59, 58, 64, 64, 64, 70,
+    70, 72, 77, 77, 79, 85, 84, 88, 92, 92, 97, 100, 1, 0, 1, 6, 15, 27, 27, 23, 23, 26, 33, 37, 36, 35, 36, 41, 45, 46, 45, 46,
+    48, 52, 55, 55, 55, 57, 61, 64, 65, 66, 67, 70, 73, 76, 77, 78, 0, 1, 9, 30, 25, 20, 26, 38, 34, 32, 37, 45, 41, 41, 47, 51,
+    48, 50, 55, 57, 55, 58, 63, 63, 63, 67, 71, 71, 72, 76, 79, 79, 81, 86, 0, 6, 33, 20, 20, 39, 31, 31, 45, 39, 40, 51, 45, 48,
+    56, 52, 55, 61, 58, 63, 67, 65, 70, 73, 72, 78, 79, 80, 86, 87, 89, 94, 0, 2, 18, 29, 19, 25, 40, 31, 33, 44, 41, 40, 48, 49,
+    47, 53, 56, 54, 58, 63, 61, 64, 69, 69, 70, 76, 77, 77, 83, 85, 0, 0, 9, 33, 23, 20, 28, 39, 33, 33, 41, 45, 42, 44, 52, 52,
+    51, 55, 61, 59, 61, 66, 69, 69, 72, 78, 79, 79, 2, 0, 6, 19, 33, 24, 23, 30, 40, 38, 36, 40, 47, 49, 47, 49, 56, 59, 58, 59,
+    65, 69, 69, 71, 75, 80, 81, 0, 4, 31, 21, 21, 38, 33, 32, 46, 42, 42, 53, 49, 51, 60, 57, 59, 67, 65, 68, 75, 74, 78, 84, 83,
+    0, 2, 17, 31, 20, 26, 42, 34, 35, 46, 46, 44, 52, 56, 54, 59, 66, 64, 67, 75, 75, 77, 85, 87, 0, 0, 10, 32, 25, 22, 30, 42,
+    37, 36, 44, 50, 47, 49, 57, 59, 58, 62, 69, 70, 71, 77, 0, 5, 35, 22, 23, 43, 34, 35, 50, 43, 46, 57, 52, 57, 64, 61, 67, 73,
+    71, 79, 82, 0, 3, 20, 31, 22, 29, 45, 36, 39, 51, 48, 48, 58, 59, 59, 66, 71, 70, 76, 83, 0, 11, 32, 20, 39, 34, 36, 51, 42,
+    54, 53, 55, 65, 60, 71, 70, 74, 82, 81, 0, 0, 7, 19, 36, 30, 28, 33, 43, 48, 45, 47, 55, 62, 62, 64, 70, 77, 0, 3, 14, 40,
+    29, 27, 36, 49, 43, 45, 55, 60, 58, 62, 72, 75, 75, 0, 3, 13, 36, 31, 28, 36, 50, 46, 46, 55, 64, 62, 65, 75, 81, 0, 2, 12,
+    32, 34, 29, 34, 47, 49, 47, 53, 64, 66, 67, 74, 0, 3, 16, 42, 31, 30, 40, 54, 48, 51, 62, 68, 67, 74, 0, 3, 15, 39, 33, 31,
+    39, 54, 51, 52, 62, 72, 72, 0, 3, 14, 35, 36, 32, 38, 53, 55, 54, 62, 74, 0, 4, 17, 45, 33, 33, 44, 58, 53, 57, 70, 77, 0,
+    4, 16, 42, 35, 34, 44, 59, 56, 60, 72, 0, 4, 16, 39, 37, 35, 43, 59, 60, 62, 0, 3, 12, 26, 45, 39, 41, 50, 65, 71, 0, 4,
+    14, 33, 45, 39, 44, 58, 71, 0, 2, 9, 20, 35, 48, 47, 51, 60, 0, 38, 24, 43, 43, 53, 65, 67, 0, 38, 24, 44, 44, 55, 67, 71,
+    0, 38, 25, 45, 46, 57, 71, 0, 38, 25, 46, 48, 59, 75, 0, 39, 26, 47, 49, 62, 0, 39, 27, 48, 52, 65, 0, 40, 28, 50, 54, 68,
+    0, 40, 29, 51, 57, 0, 40, 30, 52, 60, 0, 49, 30, 66, 60, 0, 52, 31, 71, 0, 46, 33, 68, 0, 5, 15, 29, 0, 6, 16, 32, 0,
+    6, 18, 0, 7, 20, 0, 8, 23, 0, 9, 25, 0, 10, 28, 0, 14, 35, 66, 60, 62, 71, 78, 69, 68, 74, 73, 67, 70, 75, 71, 69, 73,
+    75, 71, 72, 76, 75, 73, 76, 78, 76, 76, 80, 80, 78, 80, 83, 82, 82, 85, 85, 84, 86, 88, 88, 88, 90, 92, 91, 92, 95, 95, 94, 97,
+    99, 98, 99, 101, 102, 102, 105, 107, 107, 107, 0, 24, 59, 50, 69, 73, 70, 82, 71, 75, 75, 71, 78, 72, 74, 76, 72, 77, 74, 76, 77, 75,
+    79, 76, 78, 79, 77, 81, 79, 80, 81, 80, 83, 82, 83, 84, 83, 86, 84, 86, 87, 86, 88, 87, 88, 90, 89, 91, 90, 91, 93, 92, 94, 93,
+    94, 96, 95, 97, 97, 98, 99, 98, 100, 100, 101, 102, 102, 104, 103, 104, 106, 105, 107, 107, 108, 109, 109, 0, 21, 58, 54, 61, 79, 70, 69, 78,
+    69, 71, 75, 69, 73, 74, 71, 75, 75, 73, 78, 76, 76, 80, 78, 79, 82, 80, 83, 84, 83, 86, 86, 86, 90, 89, 90, 93, 92, 94, 96, 96,
+    98, 100, 100, 103, 104, 105, 107, 109, 110, 0, 18, 45, 63, 59, 66, 75, 65, 66, 73, 66, 65, 71, 68, 66, 71, 70, 68, 72, 73, 70, 73, 75,
+    73, 75, 77, 75, 77, 80, 78, 79, 82, 81, 81, 84, 84, 84, 87, 87, 87, 89, 90, 90, 92, 94, 93, 95, 96, 96, 98, 101, 100, 102, 104, 105,
+    106, 109, 109, 109, 0, 17, 38, 66, 62, 59, 64, 69, 61, 60, 66, 65, 61, 63, 67, 64, 62, 66, 67, 64, 65, 68, 67, 66, 68, 70, 68, 68,
+    71, 70, 69, 71, 72, 71, 71, 74, 73, 72, 74, 75, 74, 74, 76, 77, 76, 77, 78, 78, 77, 79, 79, 79, 79, 81, 80, 80, 81, 82, 82, 82,
+    83, 83, 83, 83, 85, 84, 85, 86, 86, 86, 86, 87, 87, 87, 88, 89, 88, 89, 90, 90, 90, 91, 91, 91, 91, 92, 92, 92, 93, 94, 93, 94,
+    95, 95, 95, 96, 0, 16, 33, 54, 67, 58, 55, 59, 64, 59, 56, 58, 62, 60, 57, 59, 62, 62, 59, 60, 64, 63, 61, 62, 65, 65, 64, 64,
+    66, 67, 66, 66, 68, 69, 68, 68, 69, 70, 69, 69, 71, 72, 71, 71, 72, 73, 73, 72, 74, 75, 74, 74, 75, 76, 76, 75, 77, 78, 77, 77,
+    78, 79, 79, 78, 79, 80, 80, 80, 80, 81, 81, 81, 81, 82, 83, 82, 83, 84, 84, 84, 84, 85, 85, 85, 85, 86, 87, 86, 86, 87, 88, 88,
+    88, 88, 89, 89, 0, 21, 50, 63, 57, 64, 69, 59, 62, 67, 60, 62, 67, 62, 63, 68, 64, 65, 69, 67, 66, 71, 69, 68, 72, 71, 71, 74,
+    73, 73, 76, 76, 75, 78, 78, 77, 79, 80, 79, 81, 82, 81, 84, 85, 84, 86, 87, 86, 88, 89, 89, 90, 92, 91, 92, 94, 93, 95, 97, 96,
+    97, 100, 99, 100, 102, 102, 103, 105, 105, 106, 108, 108, 109, 0, 19, 42, 69, 58, 55, 62, 63, 55, 57, 63, 59, 57, 61, 62, 59, 60, 64, 62,
+    61, 64, 65, 63, 64, 67, 65, 65, 68, 68, 66, 68, 70, 69, 69, 71, 71, 70, 72, 73, 72, 72, 74, 74, 73, 75, 76, 75, 75, 77, 77, 76,
+    78, 78, 78, 78, 80, 79, 79, 81, 81, 80, 81, 82, 83, 82, 83, 84, 83, 84, 85, 84, 85, 86, 86, 86, 87, 87, 87, 87, 89, 89, 88, 89,
+    90, 90, 90, 91, 91, 91, 92, 92, 92, 93, 94, 93, 94, 0, 27, 68, 54, 63, 66, 57, 67, 60, 60, 66, 59, 65, 64, 62, 68, 63, 66, 68,
+    65, 70, 67, 69, 71, 69, 73, 72, 72, 75, 73, 76, 75, 75, 78, 76, 78, 79, 78, 81, 80, 81, 83, 82, 85, 84, 85, 87, 86, 88, 88, 88,
+    90, 89, 91, 92, 92, 94, 93, 95, 96, 95, 98, 98, 99, 100, 99, 101, 102, 102, 104, 104, 106, 106, 106, 109, 108, 110, 0, 23, 59, 57, 54, 65,
+    59, 55, 63, 59, 57, 64, 60, 60, 66, 62, 63, 68, 65, 67, 71, 68, 70, 73, 72, 74, 76, 75, 78, 80, 79, 82, 83, 83, 86, 87, 87, 91,
+    91, 92, 96, 96, 97, 101, 101, 103, 106, 107, 109, 0, 21, 47, 65, 51, 51, 61, 54, 51, 57, 57, 53, 56, 60, 55, 57, 61, 59, 58, 62, 62,
+    60, 63, 65, 63, 65, 67, 65, 66, 69, 68, 68, 71, 71, 70, 72, 73, 72, 73, 75, 74, 75, 77, 77, 77, 79, 79, 79, 80, 82, 81, 82, 84,
+    83, 84, 86, 87, 86, 87, 88, 88, 89, 91, 90, 91, 93, 93, 93, 95, 95, 95, 97, 98, 97, 99, 100, 100, 101, 103, 103, 103, 105, 105, 106, 107,
+    108, 108, 109, 0, 20, 39, 59, 54, 45, 47, 55, 51, 47, 50, 55, 52, 50, 54, 56, 53, 53, 57, 58, 56, 57, 60, 60, 58, 60, 63, 62, 61,
+    63, 65, 64, 64, 66, 67, 65, 66, 68, 68, 68, 69, 71, 70, 70, 71, 73, 72, 72, 74, 75, 74, 75, 76, 76, 76, 77, 79, 78, 78, 79, 80,
+    80, 80, 82, 82, 82, 83, 84, 84, 84, 85, 86, 86, 86, 87, 88, 88, 88, 90, 90, 90, 91, 92, 92, 92, 93, 94, 94, 95, 96, 97, 97, 97,
+    98, 99, 98, 0, 18, 34, 46, 56, 54, 46, 45, 48, 54, 52, 48, 49, 53, 56, 54, 52, 54, 57, 58, 57, 56, 59, 61, 61, 60, 61, 63, 65,
+    64, 64, 65, 68, 68, 67, 68, 70, 71, 71, 71, 72, 74, 75, 75, 75, 76, 78, 79, 78, 79, 81, 82, 82, 82, 83, 85, 86, 86, 87, 88, 90,
+    90, 90, 93, 0, 23, 50, 64, 49, 51, 63, 53, 51, 60, 57, 54, 60, 62, 58, 61, 66, 62, 63, 69, 66, 66, 71, 71, 70, 74, 75, 74, 77,
+    79, 78, 80, 83, 82, 84, 87, 87, 88, 92, 93, 93, 96, 98, 98, 100, 104, 103, 106, 109, 0, 22, 42, 63, 51, 44, 48, 57, 49, 47, 52, 56,
+    51, 51, 57, 57, 53, 56, 60, 58, 57, 60, 62, 60, 60, 64, 64, 62, 64, 67, 65, 65, 67, 69, 67, 67, 70, 70, 69, 70, 73, 72, 71, 73,
+    75, 73, 74, 76, 76, 75, 76, 78, 78, 77, 79, 80, 79, 80, 82, 82, 81, 82, 84, 84, 0, 20, 36, 46, 56, 44, 40, 43, 51, 48, 44, 46,
+    51, 52, 49, 49, 53, 56, 53, 53, 56, 59, 57, 56, 58, 62, 61, 60, 61, 64, 65, 64, 64, 67, 68, 67, 67, 69, 71, 70, 70, 72, 74, 73,
+    73, 74, 76, 77, 76, 77, 79, 80, 80, 80, 82, 83, 83, 83, 85, 86, 86, 87, 88, 90, 0, 25, 53, 52, 42, 48, 54, 44, 49, 56, 48, 51,
+    58, 52, 53, 59, 55, 56, 61, 58, 58, 63, 61, 61, 65, 64, 63, 67, 66, 66, 69, 69, 68, 71, 71, 70, 73, 74, 73, 75, 76, 75, 77, 78,
+    77, 79, 81, 79, 81, 83, 82, 83, 85, 84, 86, 87, 87, 88, 90, 89, 90, 92, 92, 92, 0, 23, 41, 60, 41, 38, 47, 49, 42, 44, 53, 48,
+    46, 52, 53, 49, 52, 57, 54, 53, 57, 58, 56, 58, 61, 59, 59, 62, 63, 61, 63, 65, 64, 64, 67, 67, 66, 68, 70, 68, 69, 71, 71, 70,
+    72, 73, 72, 73, 75, 75, 75, 77, 77, 77, 78, 79, 79, 79, 81, 81, 81, 82, 83, 83, 0, 22, 33, 44, 47, 36, 35, 43, 47, 41, 41, 47,
+    50, 46, 46, 51, 54, 51, 51, 55, 58, 56, 56, 60, 62, 60, 61, 65, 66, 65, 66, 69, 71, 70, 71, 74, 76, 75, 77, 80, 81, 81, 83, 85,
+    87, 87, 89, 91, 93, 93, 95, 98, 100, 100, 102, 106, 107, 108, 0, 20, 26, 31, 42, 39, 31, 31, 36, 43, 40, 37, 38, 43, 46, 43, 42, 45,
+    49, 49, 47, 47, 50, 53, 52, 51, 52, 55, 56, 55, 55, 57, 59, 59, 58, 59, 61, 63, 62, 62, 63, 65, 66, 65, 66, 68, 69, 69, 69, 70,
+    72, 72, 72, 72, 74, 76, 76, 76, 76, 78, 79, 79, 79, 81, 0, 23, 36, 53, 34, 32, 43, 43, 37, 41, 49, 43, 43, 50, 50, 47, 52, 56,
+    53, 54, 59, 58, 57, 61, 64, 62, 64, 68, 67, 68, 71, 73, 72, 75, 78, 78, 79, 82, 83, 83, 87, 89, 89, 91, 95, 96, 97, 101, 103, 104,
+    106, 0, 21, 26, 38, 39, 29, 29, 38, 40, 34, 35, 42, 43, 39, 40, 46, 47, 44, 45, 49, 50, 48, 49, 53, 53, 51, 53, 56, 56, 54, 56,
+    59, 58, 58, 59, 62, 61, 61, 62, 65, 64, 64, 66, 67, 67, 67, 69, 70, 70, 70, 72, 73, 72, 73, 75, 76, 76, 76, 78, 79, 78, 79, 81,
+    82, 0, 18, 19, 24, 36, 32, 26, 26, 32, 39, 35, 33, 35, 41, 43, 41, 40, 44, 48, 48, 46, 48, 52, 54, 53, 53, 56, 59, 60, 59, 60,
+    64, 66, 66, 66, 68, 72, 73, 73, 74, 77, 80, 81, 81, 84, 87, 89, 89, 91, 94, 97, 99, 100, 102, 106, 108, 109, 0, 21, 29, 44, 26, 27,
+    40, 35, 31, 38, 42, 37, 39, 46, 42, 42, 48, 48, 46, 50, 52, 50, 51, 56, 54, 54, 58, 58, 57, 60, 62, 61, 62, 66, 65, 65, 68, 69,
+    68, 71, 73, 72, 73, 76, 76, 76, 79, 80, 80, 82, 84, 84, 86, 88, 88, 89, 92, 93, 93, 95, 97, 97, 99, 102, 0, 17, 17, 28, 34, 23,
+    23, 30, 37, 31, 30, 36, 41, 37, 37, 41, 46, 44, 43, 47, 51, 49, 49, 53, 56, 55, 55, 58, 62, 61, 62, 65, 68, 68, 68, 71, 74, 75,
+    75, 78, 81, 82, 83, 86, 89, 90, 91, 95, 98, 99, 101, 104, 108, 109, 0, 19, 33, 29, 21, 30, 35, 27, 33, 39, 32, 37, 42, 37, 41, 45,
+    41, 44, 48, 45, 47, 51, 48, 50, 54, 51, 53, 56, 54, 56, 59, 57, 58, 62, 60, 61, 64, 63, 64, 67, 66, 67, 70, 69, 70, 72, 72, 73,
+    75, 75, 75, 78, 78, 78, 81, 81, 82, 84, 84, 85, 88, 88, 88, 91, 0, 14, 20, 38, 20, 19, 31, 31, 25, 30, 38, 32, 32, 39, 39, 36,
+    40, 44, 41, 42, 47, 46, 45, 49, 51, 49, 51, 54, 53, 53, 57, 57, 56, 59, 61, 60, 61, 64, 64, 64, 66, 68, 67, 69, 72, 72, 72, 75,
+    76, 76, 78, 80, 80, 80, 83, 84, 85, 87, 89, 89, 90, 93, 94, 94, 0, 9, 10, 24, 25, 16, 18, 27, 30, 25, 26, 33, 35, 32, 33, 39,
+    40, 38, 40, 45, 46, 44, 46, 51, 51, 50, 53, 57, 57, 57, 60, 63, 63, 64, 67, 70, 70, 71, 74, 77, 78, 79, 82, 85, 86, 88, 91, 94,
+    96, 97, 101, 104, 105, 107, 0, 12, 34, 18, 16, 33, 24, 23, 36, 29, 30, 40, 33, 36, 43, 38, 42, 46, 43, 47, 50, 47, 52, 53, 52, 57,
+    57, 57, 62, 61, 62, 66, 65, 67, 71, 70, 73, 76, 75, 79, 81, 81, 85, 86, 87, 91, 92, 93, 97, 98, 100, 104, 105, 107, 0, 7, 17, 24,
+    12, 17, 31, 21, 22, 32, 28, 26, 34, 34, 31, 36, 39, 36, 39, 43, 40, 42, 47, 45, 45, 50, 49, 49, 53, 53, 52, 56, 57, 56, 59, 61,
+    60, 62, 65, 64, 66, 69, 69, 69, 73, 73, 73, 77, 78, 78, 80, 83, 82, 85, 0, 2, 6, 26, 14, 10, 17, 27, 20, 19, 27, 30, 25, 27,
+    34, 33, 31, 35, 39, 37, 37, 41, 43, 41, 43, 47, 47, 46, 49, 52, 51, 52, 56, 57, 56, 58, 61, 61, 62, 65, 67, 66, 68, 71, 72, 72,
+    75, 77, 78, 79, 82, 0, 6, 37, 9, 13, 29, 16, 24, 28, 22, 32, 30, 29, 38, 33, 36, 41, 37, 43, 43, 42, 48, 46, 48, 52, 49, 53,
+    55, 54, 59, 58, 60, 64, 62, 65, 68, 67, 72, 72, 73, 77, 76, 79, 82, 82, 86, 87, 88, 0, 1, 18, 12, 7, 20, 21, 15, 24, 26, 22,
+    29, 31, 27, 34, 35, 32, 38, 39, 37, 42, 43, 41, 46, 47, 46, 50, 51, 50, 54, 55, 55, 59, 59, 59, 63, 64, 64, 68, 69, 69, 73, 74,
+    74, 78, 4, 0, 9, 26, 10, 12, 25, 22, 19, 25, 31, 26, 28, 36, 33, 32, 38, 39, 37, 41, 45, 43, 44, 49, 48, 48, 52, 54, 53, 55,
+    59, 58, 59, 64, 64, 64, 68, 70, 70, 72, 76, 76, 77, 7, 0, 4, 20, 20, 12, 15, 26, 27, 22, 25, 33, 33, 30, 33, 39, 38, 37, 40,
+    45, 44, 43, 47, 51, 50, 50, 54, 57, 56, 57, 61, 63, 63, 64, 68, 70, 70, 72, 76, 78, 3, 0, 25, 10, 9, 27, 18, 19, 32, 25, 27,
+    37, 31, 34, 41, 37, 41, 46, 43, 48, 50, 49, 55, 56, 56, 62, 62, 63, 69, 68, 71, 76, 75, 79, 83, 83, 88, 91, 8, 2, 0, 4, 12,
+    23, 23, 19, 19, 22, 28, 33, 32, 30, 32, 36, 40, 41, 40, 41, 43, 48, 50, 50, 50, 52, 56, 59, 60, 61, 62, 65, 69, 71, 72, 73, 4,
+    0, 5, 25, 19, 14, 19, 31, 27, 25, 30, 37, 34, 34, 39, 43, 41, 42, 48, 49, 48, 51, 56, 56, 56, 59, 63, 63, 64, 68, 71, 71, 74,
+    78, 0, 0, 25, 11, 10, 29, 21, 21, 34, 28, 29, 39, 34, 37, 45, 40, 44, 50, 47, 51, 55, 53, 59, 61, 61, 67, 68, 68, 74, 75, 77,
+    83, 3, 0, 13, 23, 12, 18, 33, 24, 25, 37, 33, 32, 40, 41, 39, 45, 49, 46, 50, 55, 53, 56, 62, 61, 62, 68, 69, 70, 75, 77, 6,
+    0, 7, 29, 19, 16, 24, 35, 28, 29, 37, 41, 37, 40, 47, 47, 46, 50, 56, 54, 56, 61, 64, 64, 67, 73, 74, 75, 7, 0, 4, 16, 30,
+    20, 19, 26, 36, 34, 32, 35, 43, 44, 42, 45, 51, 54, 53, 55, 60, 64, 64, 66, 71, 76, 77, 1, 0, 25, 14, 13, 30, 25, 24, 37, 33,
+    33, 44, 41, 42, 51, 48, 51, 59, 56, 60, 67, 65, 70, 75, 75, 3, 0, 14, 27, 15, 21, 37, 29, 30, 41, 41, 39, 46, 51, 48, 53, 60,
+    58, 62, 69, 70, 72, 79, 81, 5, 0, 8, 30, 22, 19, 26, 39, 33, 33, 40, 47, 43, 45, 53, 56, 54, 59, 66, 66, 67, 73, 0, 1, 29,
+    15, 16, 35, 26, 28, 42, 35, 38, 49, 44, 49, 56, 53, 59, 65, 63, 71, 74, 2, 0, 16, 26, 17, 24, 39, 30, 33, 45, 42, 42, 52, 54,
+    53, 60, 65, 64, 70, 77, 0, 7, 26, 14, 33, 27, 29, 44, 35, 47, 46, 48, 58, 53, 64, 63, 67, 75, 74, 4, 0, 5, 17, 34, 27, 25,
+    30, 40, 45, 42, 44, 52, 59, 59, 61, 66, 74, 2, 0, 10, 35, 24, 22, 31, 44, 38, 40, 49, 55, 53, 57, 67, 69, 70, 1, 0, 10, 32,
+    27, 24, 31, 45, 41, 41, 50, 59, 57, 60, 70, 76, 1, 0, 9, 28, 30, 25, 30, 43, 45, 43, 49, 60, 62, 63, 70, 0, 0, 11, 37, 26,
+    25, 35, 48, 43, 45, 57, 63, 62, 68, 0, 0, 11, 34, 28, 26, 35, 49, 46, 47, 57, 67, 67, 0, 0, 10, 31, 31, 27, 34, 48, 50, 50,
+    57, 69, 0, 1, 13, 41, 29, 29, 40, 54, 49, 53, 66, 73, 0, 2, 13, 38, 31, 30, 40, 55, 52, 56, 68, 0, 2, 12, 35, 34, 31, 40,
+    56, 57, 59, 0, 1, 9, 23, 42, 36, 38, 47, 62, 68, 0, 2, 11, 30, 42, 36, 41, 55, 68, 0, 1, 7, 17, 32, 45, 44, 48, 58, 0,
+    35, 21, 40, 39, 49, 61, 63, 0, 36, 22, 41, 41, 52, 64, 68, 0, 36, 22, 42, 43, 54, 68, 0, 37, 23, 43, 45, 56, 72, 0, 37, 24,
+    45, 47, 59, 0, 38, 25, 46, 49, 63, 0, 38, 26, 48, 52, 66, 0, 39, 27, 49, 55, 0, 39, 28, 51, 59, 0, 48, 28, 65, 58, 0, 51,
+    30, 70, 0, 45, 32, 67, 0, 5, 14, 28, 0, 5, 16, 31, 0, 6, 18, 0, 7, 20, 0, 8, 22, 0, 8, 25, 0, 9, 28,
+};
+static const uint8_t FFP_PH[21629] = {
+    0, 205, 173, 110, 33, 7, 232, 165, 118, 88, 47, 241, 205, 170, 118, 64, 32, 250, 195, 152, 117, 0, 207, 92, 51, 19, 180, 148, 85, 24, 242, 166,
+    125, 68, 7, 221, 152, 106, 54, 247, 0, 213, 165, 72, 51, 0, 192, 165, 108, 57, 27, 223, 179, 144, 86, 45, 6, 205, 167, 0, 218, 193, 102, 77,
+    57, 0, 215, 193, 149, 102, 77, 39, 246, 219, 183, 137, 107, 74, 0, 224, 207, 164, 105, 91, 74, 26, 249, 232, 205, 162, 138, 117, 82, 47, 25, 255,
+    220, 192, 169, 0, 229, 219, 204, 153, 124, 115, 103, 71, 40, 26, 10, 243, 212, 196, 182, 159, 130, 112, 95, 75, 0, 232, 217, 132, 121, 110, 55, 30,
+    17, 229, 199, 184, 146, 113, 97, 62, 30, 11, 0, 237, 232, 186, 146, 143, 131, 86, 70, 62, 35, 4, 250, 233, 201, 182, 171, 145, 119, 0, 240, 163,
+    137, 133, 64, 53, 28, 234, 223, 177, 151, 132, 85, 67, 32, 255, 0, 245, 232, 157, 159, 145, 94, 90, 71, 31, 23, 1, 224, 214, 189, 161, 0, 250,
+    253, 194, 182, 188, 169, 136, 136, 129, 97, 90, 86, 60, 47, 41, 0, 254, 7, 1, 212, 216, 224, 213, 190, 192, 195, 181, 168, 169, 169, 154, 145, 147,
+    174, 83, 7, 187, 97, 237, 151, 74, 251, 157, 58, 231, 151, 67, 229, 137, 54, 230, 162, 62, 228, 62, 221, 135, 13, 145, 55, 204, 75, 235, 133, 10,
+    162, 173, 87, 15, 173, 43, 224, 149, 44, 197, 119, 37, 187, 95, 14, 183, 84, 249, 182, 111, 53, 246, 143, 55, 251, 189, 110, 19, 206, 143, 71, 240,
+    168, 103, 207, 164, 125, 5, 225, 187, 95, 46, 5, 185, 127, 85, 15, 211, 167, 216, 185, 162, 89, 31, 9, 233, 162, 127, 99, 50, 252, 222, 187, 130,
+    92, 195, 146, 108, 60, 216, 163, 123, 74, 253, 194, 151, 101, 31, 229, 182, 204, 168, 142, 114, 68, 251, 214, 186, 153, 103, 51, 15, 240, 203, 152, 109,
+    75, 192, 146, 107, 10, 196, 157, 105, 16, 222, 176, 103, 37, 246, 202, 170, 145, 109, 21, 241, 214, 176, 110, 69, 39, 0, 198, 156, 125, 212, 192, 180,
+    166, 132, 73, 51, 36, 17, 234, 198, 177, 160, 136, 235, 240, 249, 190, 179, 188, 177, 138, 140, 140, 109, 100, 101, 63, 159, 5, 97, 137, 222, 64, 156,
+    221, 42, 137, 229, 43, 121, 29, 93, 152, 130, 194, 253, 0, 53, 109, 126, 175, 228, 59, 154, 252, 34, 101, 198, 24, 74, 158, 248, 55, 126, 216, 86,
+    212, 85, 201, 9, 127, 253, 112, 200, 55, 179, 37, 132, 245, 130, 43, 197, 28, 199, 89, 201, 110, 249, 121, 27, 155, 96, 34, 149, 81, 20, 176, 84,
+    20, 193, 96, 27, 121, 29, 194, 74, 183, 89, 250, 122, 3, 164, 61, 163, 113, 12, 168, 118, 6, 189, 131, 21, 214, 119, 27, 183, 4, 167, 65, 166,
+    65, 217, 76, 226, 147, 84, 21, 148, 62, 0, 174, 64, 250, 180, 79, 254, 173, 138, 104, 56, 213, 171, 137, 86, 14, 224, 185, 214, 219, 207, 130, 136,
+    117, 66, 68, 41, 9, 133, 51, 231, 154, 74, 235, 123, 35, 214, 136, 52, 212, 121, 36, 56, 155, 0, 82, 120, 218, 61, 137, 203, 43, 140, 137, 61,
+    227, 69, 251, 154, 23, 201, 99, 238, 156, 199, 186, 172, 79, 60, 49, 254, 211, 197, 2, 50, 101, 123, 117, 166, 214, 229, 253, 43, 59, 165, 19, 124,
+    186, 13, 123, 230, 64, 144, 247, 15, 78, 128, 107, 172, 220, 224, 29, 71, 191, 55, 97, 209, 75, 165, 250, 110, 245, 28, 70, 88, 72, 112, 153, 165,
+    175, 213, 65, 182, 26, 62, 182, 19, 85, 200, 123, 42, 216, 55, 227, 148, 27, 178, 96, 194, 184, 75, 64, 47, 220, 211, 144, 117, 44, 136, 233, 72,
+    136, 197, 37, 135, 221, 133, 60, 247, 149, 24, 213, 142, 43, 19, 88, 162, 216, 229, 45, 120, 151, 99, 52, 248, 137, 87, 43, 238, 27, 107, 192, 247,
+    20, 106, 190, 149, 98, 52, 239, 133, 86, 41, 33, 123, 218, 43, 77, 167, 8, 158, 118, 83, 14, 182, 148, 111, 3, 66, 134, 177, 184, 254, 67, 135,
+    76, 23, 208, 93, 37, 247, 1, 66, 137, 206, 236, 21, 101, 122, 54, 248, 178, 55, 241, 175, 107, 24, 206, 132, 52, 198, 84, 90, 228, 254, 137, 171,
+    113, 150, 64, 120, 36, 101, 126, 179, 107, 179, 110, 128, 187, 119, 196, 131, 120, 174, 100, 172, 100, 149, 234, 190, 39, 253, 139, 216, 164, 6, 209, 88,
+    117, 15, 66, 100, 145, 57, 122, 89, 232, 30, 73, 197, 242, 54, 166, 190, 80, 252, 176, 85, 141, 119, 109, 121, 170, 179, 191, 179, 196, 228, 166, 173,
+    182, 227, 42, 124, 211, 8, 92, 231, 195, 171, 116, 47, 29, 7, 203, 162, 136, 99, 39, 5, 227, 178, 126, 92, 53, 0, 213, 178, 132, 82, 43, 4,
+    211, 165, 128, 84, 35, 251, 211, 163, 118, 79, 37, 244, 203, 164, 232, 198, 92, 59, 36, 206, 182, 126, 71, 36, 220, 180, 125, 66, 24, 212, 167, 113,
+    53, 8, 199, 152, 98, 39, 248, 186, 137, 83, 24, 233, 174, 122, 68, 11, 218, 158, 108, 54, 252, 203, 234, 205, 166, 82, 70, 28, 229, 209, 157, 110,
+    81, 23, 238, 203, 145, 106, 66, 10, 228, 183, 131, 94, 46, 253, 215, 164, 118, 79, 27, 241, 199, 147, 107, 235, 212, 196, 114, 99, 89, 40, 5, 244,
+    202, 158, 135, 98, 51, 23, 245, 198, 168, 134, 89, 56, 24, 236, 200, 169, 127, 90, 58, 18, 234, 203, 165, 125, 93, 56, 15, 238, 236, 218, 212, 179,
+    130, 126, 117, 75, 46, 31, 7, 220, 197, 178, 143, 108, 87, 62, 24, 251, 230, 199, 165, 141, 115, 81, 52, 29, 255, 221, 196, 171, 139, 108, 84, 55,
+    25, 252, 227, 197, 166, 141, 113, 81, 53, 28, 253, 224, 197, 171, 140, 111, 86, 237, 224, 225, 221, 181, 162, 161, 154, 125, 96, 84, 73, 46, 17, 1,
+    243, 220, 191, 173, 158, 136, 109, 89, 73, 52, 26, 6, 245, 225, 200, 178, 162, 142, 117, 95, 78, 60, 36, 13, 251, 233, 210, 187, 169, 150, 128, 107,
+    88, 69, 46, 24, 5, 242, 221, 199, 179, 163, 239, 229, 225, 152, 152, 151, 101, 83, 73, 31, 2, 244, 207, 175, 158, 125, 91, 72, 42, 6, 244, 214,
+    180, 158, 131, 97, 74, 46, 13, 246, 220, 187, 162, 137, 104, 79, 54, 22, 252, 227, 240, 235, 242, 209, 181, 187, 181, 140, 127, 120, 95, 65, 54, 39,
+    7, 244, 232, 207, 181, 168, 149, 122, 103, 90, 63, 41, 26, 6, 237, 219, 203, 179, 157, 142, 121, 97, 80, 63, 40, 18, 2, 238, 214, 197, 180, 157,
+    138, 119, 100, 77, 59, 241, 240, 176, 163, 170, 111, 105, 83, 36, 26, 237, 212, 192, 145, 128, 93, 61, 40, 254, 232, 202, 166, 145, 107, 81, 54, 17,
+    251, 216, 188, 162, 126, 103, 70, 39, 15, 235, 210, 180, 149, 242, 246, 247, 186, 199, 194, 148, 147, 129, 91, 84, 62, 29, 20, 252, 222, 211, 185, 159,
+    146, 118, 96, 82, 54, 31, 17, 246, 226, 209, 182, 163, 146, 243, 252, 14, 226, 226, 239, 224, 194, 195, 189, 158, 151, 147, 122, 108, 103, 85, 65, 59,
+    47, 25, 16, 7, 243, 231, 223, 206, 189, 182, 167, 150, 141, 128, 111, 100, 90, 72, 59, 51, 35, 21, 11, 254, 245, 2, 27, 36, 2, 13, 25, 16,
+    250, 252, 0, 242, 229, 230, 229, 215, 206, 207, 203, 189, 184, 184, 177, 165, 162, 161, 151, 142, 141, 137, 128, 119, 119, 114, 104, 99, 98, 91, 83, 78,
+    76, 69, 62, 58, 55, 46, 39, 38, 163, 87, 25, 219, 139, 31, 205, 131, 53, 217, 119, 36, 213, 129, 35, 200, 117, 37, 205, 112, 25, 199, 115, 26,
+    191, 107, 25, 196, 105, 17, 189, 106, 19, 185, 99, 16, 189, 99, 11, 184, 99, 12, 181, 90, 152, 68, 249, 97, 11, 186, 68, 203, 114, 9, 137, 40,
+    196, 72, 225, 126, 8, 154, 56, 199, 86, 243, 135, 19, 173, 68, 208, 105, 2, 144, 37, 164, 95, 38, 211, 90, 21, 206, 103, 1, 180, 98, 249, 157,
+    78, 245, 142, 56, 230, 135, 39, 211, 126, 28, 193, 110, 21, 180, 93, 8, 172, 78, 249, 162, 68, 233, 148, 59, 221, 133, 48, 211, 120, 34, 201, 175,
+    120, 79, 31, 192, 110, 52, 249, 170, 80, 13, 206, 133, 47, 230, 165, 95, 13, 193, 126, 58, 235, 158, 89, 21, 202, 124, 53, 242, 167, 90, 18, 205,
+    134, 57, 240, 171, 100, 25, 205, 136, 67, 201, 175, 154, 48, 20, 243, 154, 106, 67, 245, 189, 148, 78, 18, 229, 165, 103, 57, 252, 189, 141, 82, 19,
+    226, 169, 105, 56, 0, 193, 143, 88, 25, 229, 176, 111, 60, 7, 201, 146, 210, 198, 194, 135, 84, 66, 37, 223, 188, 162, 112, 59, 29, 249, 193, 155,
+    123, 76, 28, 251, 213, 162, 124, 90, 44, 255, 221, 181, 133, 95, 60, 15, 227, 191, 151, 107, 69, 31, 242, 200, 164, 190, 162, 142, 107, 14, 221, 183,
+    135, 59, 0, 213, 163, 94, 36, 245, 195, 129, 71, 24, 228, 164, 108, 59, 7, 200, 145, 95, 42, 237, 181, 131, 78, 18, 221, 169, 201, 186, 179, 164,
+    123, 53, 19, 247, 215, 166, 114, 79, 47, 9, 215, 171, 137, 103, 61, 14, 231, 197, 160, 115, 72, 36, 1, 217, 172, 133, 97, 61, 18, 232, 195, 158,
+    120, 76, 36, 1, 219, 181, 137, 100, 63, 190, 167, 147, 62, 253, 217, 166, 78, 28, 238, 167, 100, 53, 252, 179, 126, 75, 7, 202, 152, 92, 25, 228,
+    174, 108, 50, 254, 193, 129, 76, 20, 202, 193, 188, 162, 78, 44, 19, 238, 173, 132, 101, 62, 5, 219, 187, 146, 93, 52, 18, 232, 181, 141, 106, 64,
+    16, 232, 196, 152, 106, 66, 30, 240, 196, 158, 120, 76, 31, 250, 210, 167, 124, 85, 47, 213, 218, 226, 220, 190, 133, 113, 99, 80, 42, 4, 240, 222,
+    197, 160, 131, 112, 91, 60, 28, 4, 240, 215, 184, 156, 133, 113, 85, 55, 29, 8, 239, 211, 182, 160, 237, 13, 41, 245, 238, 249, 239, 201, 203, 202,
+    171, 162, 163, 144, 125, 124, 115, 92, 87, 82, 63, 52, 49, 35, 18, 15, 5, 244, 237, 230, 214, 202, 200, 184, 172, 166, 66, 192, 55, 155, 197, 27,
+    127, 219, 27, 105, 200, 35, 107, 185, 21, 111, 187, 9, 100, 190, 11, 91, 180, 15, 93, 174, 6, 95, 176, 254, 87, 178, 34, 128, 205, 189, 255, 59,
+    63, 116, 172, 189, 236, 34, 58, 101, 154, 182, 225, 21, 52, 93, 143, 178, 217, 11, 48, 87, 136, 174, 213, 6, 42, 82, 131, 171, 210, 2, 65, 192,
+    49, 93, 162, 4, 88, 135, 221, 55, 119, 189, 22, 100, 164, 248, 76, 143, 219, 49, 125, 194, 22, 103, 174, 252, 79, 153, 227, 55, 136, 206, 30, 112,
+    187, 4, 92, 95, 253, 140, 5, 71, 189, 60, 175, 6, 118, 241, 98, 193, 50, 170, 26, 126, 239, 102, 212, 59, 172, 35, 145, 249, 108, 225, 78, 185,
+    43, 158, 140, 87, 253, 89, 5, 152, 9, 173, 56, 184, 89, 223, 103, 5, 138, 24, 180, 55, 201, 97, 230, 123, 15, 149, 45, 190, 70, 222, 109, 248,
+    146, 168, 142, 92, 210, 144, 84, 239, 147, 83, 255, 156, 88, 11, 169, 96, 23, 184, 107, 34, 200, 119, 46, 217, 132, 58, 233, 145, 72, 247, 161, 85,
+    8, 178, 97, 136, 77, 253, 137, 245, 152, 57, 186, 66, 225, 122, 251, 143, 44, 189, 68, 221, 119, 3, 146, 44, 193, 76, 224, 123, 11, 154, 49, 200,
+    86, 232, 128, 19, 162, 181, 164, 71, 230, 181, 71, 252, 194, 84, 19, 205, 105, 43, 215, 130, 66, 230, 155, 85, 250, 182, 103, 18, 206, 122, 44, 228,
+    142, 70, 249, 139, 79, 243, 66, 230, 128, 229, 128, 23, 136, 30, 179, 43, 191, 83, 207, 98, 243, 115, 5, 150, 24, 169, 57, 189, 79, 222, 97, 243,
+    130, 7, 151, 170, 138, 82, 210, 125, 63, 237, 126, 55, 240, 138, 55, 241, 153, 60, 243, 165, 70, 248, 173, 83, 254, 181, 96, 7, 187, 107, 21, 197,
+    118, 199, 193, 165, 119, 21, 235, 199, 149, 74, 28, 244, 191, 125, 80, 38, 239, 180, 134, 91, 35, 234, 190, 145, 89, 36, 246, 198, 144, 91, 47, 253,
+    243, 20, 12, 193, 199, 179, 129, 129, 102, 67, 64, 32, 6, 0, 223, 202, 193, 159, 144, 130, 99, 83, 67, 37, 26, 155, 97, 27, 209, 129, 33, 178,
+    90, 11, 189, 103, 6, 168, 84, 4, 178, 88, 250, 162, 81, 0, 167, 78, 244, 163, 79, 250, 164, 75, 244, 81, 202, 53, 136, 175, 16, 116, 191, 255,
+    94, 188, 4, 80, 175, 8, 80, 164, 1, 85, 159, 248, 83, 165, 244, 76, 167, 164, 110, 24, 124, 50, 209, 77, 254, 150, 33, 206, 98, 246, 159, 50,
+    203, 115, 3, 161, 72, 216, 120, 228, 236, 226, 134, 115, 103, 51, 7, 248, 213, 163, 143, 116, 67, 42, 17, 228, 198, 175, 136, 102, 79, 34, 101, 155,
+    178, 171, 220, 10, 25, 47, 93, 132, 146, 180, 224, 255, 20, 61, 100, 126, 154, 195, 233, 93, 217, 74, 179, 240, 67, 175, 25, 112, 190, 36, 141, 235,
+    62, 159, 7, 103, 191, 27, 131, 232, 63, 156, 51, 129, 183, 162, 227, 17, 20, 79, 120, 137, 193, 230, 255, 53, 87, 118, 170, 203, 238, 34, 109, 244,
+    109, 152, 7, 128, 216, 43, 161, 8, 89, 200, 53, 138, 243, 99, 191, 34, 145, 29, 81, 125, 143, 125, 164, 203, 214, 224, 5, 38, 46, 69, 105, 131,
+    143, 172, 208, 107, 235, 80, 117, 235, 71, 135, 248, 77, 156, 10, 91, 179, 30, 109, 203, 53, 166, 96, 15, 110, 23, 199, 78, 225, 142, 39, 178, 91,
+    251, 136, 44, 209, 94, 239, 238, 129, 118, 99, 15, 3, 194, 161, 135, 71, 50, 251, 217, 186, 134, 85, 186, 28, 123, 186, 245, 83, 180, 9, 74, 156,
+    251, 86, 162, 240, 74, 176, 111, 42, 200, 73, 3, 188, 81, 241, 168, 89, 241, 156, 84, 62, 139, 213, 10, 21, 92, 165, 211, 250, 63, 131, 175, 228,
+    41, 196, 150, 103, 41, 186, 132, 84, 20, 189, 132, 81, 15, 195, 139, 72, 158, 243, 40, 68, 152, 234, 23, 81, 163, 238, 30, 103, 196, 149, 102, 32,
+    179, 130, 82, 5, 181, 130, 76, 80, 174, 12, 91, 122, 210, 48, 124, 179, 10, 103, 205, 169, 132, 62, 227, 191, 152, 75, 14, 233, 189, 51, 117, 183,
+    224, 230, 40, 105, 139, 177, 240, 48, 184, 127, 72, 255, 136, 77, 22, 202, 111, 50, 50, 117, 186, 252, 24, 61, 129, 198, 252, 36, 172, 104, 40, 224,
+    95, 18, 211, 143, 41, 157, 75, 254, 176, 91, 233, 136, 58, 241, 118, 129, 12, 36, 176, 207, 89, 129, 147, 189, 103, 159, 74, 137, 49, 124, 161, 218,
+    146, 217, 146, 225, 152, 164, 226, 158, 235, 168, 254, 184, 156, 213, 139, 210, 137, 218, 185, 17, 229, 76, 33, 148, 176, 0, 203, 43, 247, 101, 125, 157,
+    54, 102, 1, 138, 184, 95, 158, 72, 127, 15, 68, 215, 37, 111, 237, 23, 150, 92, 205, 227, 89, 130, 38, 210, 132, 191, 161, 140, 127, 220, 220, 228,
+    228, 238, 1, 215, 213, 222, 19, 79, 151, 2, 46, 104, 233, 198, 176, 124, 58, 44, 27, 227, 188, 164, 128, 69, 34, 2, 209, 158, 123, 85, 31, 244,
+    209, 164, 113, 74, 36, 242, 196, 159, 116, 66, 25, 242, 195, 149, 110, 68, 19, 233, 194, 148, 102, 60, 20, 229, 185, 145, 101, 55, 14, 229, 182, 139,
+    98, 56, 9, 224, 234, 202, 98, 67, 47, 222, 203, 151, 98, 65, 249, 211, 156, 96, 55, 243, 198, 143, 84, 39, 231, 183, 129, 70, 23, 217, 168, 114,
+    55, 8, 203, 153, 99, 41, 249, 189, 138, 84, 27, 234, 175, 124, 70, 13, 219, 161, 110, 56, 255, 205, 147, 96, 43, 242, 192, 135, 82, 29, 229, 179,
+    121, 69, 16, 214, 165, 108, 57, 235, 209, 173, 91, 83, 47, 252, 235, 185, 139, 111, 54, 13, 234, 175, 137, 97, 41, 4, 215, 162, 125, 76, 28, 246,
+    195, 150, 110, 58, 16, 229, 178, 138, 92, 43, 3, 212, 165, 125, 75, 31, 245, 195, 153, 109, 59, 237, 216, 203, 124, 113, 109, 65, 32, 17, 232, 188,
+    165, 129, 82, 54, 20, 229, 199, 166, 120, 87, 55, 11, 231, 200, 158, 120, 89, 48, 9, 234, 195, 155, 123, 86, 45, 12, 232, 191, 158, 123, 82, 47,
+    13, 229, 193, 160, 120, 83, 50, 11, 230, 195, 238, 223, 219, 190, 147, 148, 142, 103, 75, 62, 37, 251, 228, 209, 174, 139, 118, 93, 55, 27, 5, 230,
+    196, 172, 146, 112, 83, 59, 29, 252, 226, 201, 168, 138, 114, 85, 53, 26, 1, 225, 195, 170, 142, 110, 82, 57, 27, 252, 226, 199, 168, 140, 114, 85,
+    54, 27, 2, 226, 197, 172, 143, 112, 85, 60, 29, 255, 230, 202, 171, 143, 117, 88, 59, 32, 4, 232, 202, 176, 147, 117, 90, 63, 33, 6, 235, 206,
+    177, 150, 122, 93, 64, 38, 10, 235, 209, 182, 240, 229, 233, 234, 199, 185, 188, 182, 155, 127, 115, 104, 78, 48, 32, 18, 251, 223, 204, 189, 167, 140,
+    120, 104, 83, 57, 36, 20, 255, 230, 209, 192, 172, 147, 126, 108, 89, 65, 43, 25, 6, 239, 216, 198, 179, 156, 134, 116, 96, 74, 52, 33, 14, 248,
+    226, 207, 189, 167, 145, 125, 106, 85, 63, 44, 24, 4, 238, 217, 199, 178, 156, 136, 117, 97, 75, 54, 36, 15, 250, 228, 210, 190, 169, 148, 129, 109,
+    88, 67, 47, 28, 7, 241, 222, 203, 181, 161, 241, 234, 234, 165, 172, 176, 129, 112, 103, 61, 33, 19, 238, 207, 190, 156, 123, 104, 73, 38, 19, 245,
+    211, 189, 161, 127, 105, 77, 44, 20, 250, 217, 192, 167, 133, 108, 83, 50, 25, 0, 223, 197, 172, 140, 114, 89, 58, 31, 6, 232, 204, 179, 149, 121,
+    96, 67, 41, 14, 240, 210, 187, 158, 129, 103, 242, 241, 251, 223, 202, 213, 210, 170, 157, 151, 126, 96, 86, 70, 38, 20, 7, 238, 212, 199, 180, 152,
+    134, 120, 95, 71, 56, 37, 11, 249, 233, 209, 187, 171, 151, 127, 109, 92, 68, 47, 31, 10, 243, 225, 207, 184, 164, 146, 126, 104, 87, 68, 45, 26,
+    9, 243, 222, 204, 185, 163, 144, 126, 105, 85, 66, 46, 25, 6, 244, 223, 202, 185, 165, 143, 125, 106, 85, 65, 48, 27, 6, 244, 225, 204, 184, 166,
+    146, 125, 107, 88, 67, 47, 29, 9, 244, 226, 244, 245, 186, 179, 194, 138, 134, 114, 67, 57, 13, 243, 223, 177, 160, 124, 92, 71, 29, 7, 233, 197,
+    176, 138, 111, 84, 48, 25, 246, 217, 192, 156, 131, 99, 68, 43, 8, 238, 209, 176, 151, 117, 90, 62, 29, 3, 227, 198, 171, 138, 112, 81, 50, 24,
+    247, 220, 189, 159, 133, 101, 74, 45, 13, 245, 211, 184, 245, 252, 2, 204, 224, 222, 177, 177, 160, 122, 115, 93, 60, 51, 26, 253, 242, 215, 190, 177,
+    149, 126, 112, 84, 63, 47, 19, 0, 239, 211, 193, 175, 147, 130, 110, 84, 67, 46, 21, 4, 237, 214, 197, 173, 151, 247, 3, 26, 246, 252, 11, 254,
+    225, 226, 220, 189, 182, 178, 153, 139, 134, 116, 96, 90, 77, 56, 47, 37, 17, 4, 252, 234, 219, 211, 196, 178, 170, 157, 139, 128, 118, 100, 87, 78,
+    62, 48, 38, 24, 8, 254, 242, 225, 214, 203, 187, 174, 164, 149, 135, 125, 112, 93, 85, 73, 57, 46, 35, 20, 4, 252, 238, 223, 213, 200, 185, 174,
+    162, 148, 136, 248, 9, 41, 58, 29, 42, 55, 47, 25, 28, 32, 18, 4, 5, 4, 246, 237, 238, 233, 220, 214, 214, 207, 195, 192, 190, 181, 172, 169,
+    166, 156, 149, 147, 142, 132, 127, 125, 119, 110, 105, 103, 95, 87, 84, 81, 72, 66, 63, 58, 50, 45, 42, 36, 28, 24, 20, 12, 6, 3, 254, 247,
+    241, 238, 230, 226, 221, 218, 211, 204, 200, 196, 190, 183, 179, 175, 169, 163, 159, 154, 147, 142, 139, 133, 127, 122, 118, 111, 105, 102, 166, 93, 37, 241,
+    167, 62, 237, 164, 87, 250, 152, 69, 246, 162, 68, 232, 150, 69, 237, 144, 56, 230, 147, 58, 223, 138, 55, 226, 136, 47, 219, 136, 49, 215, 129, 45,
+    217, 129, 40, 211, 128, 42, 209, 121, 38, 210, 123, 34, 204, 121, 36, 204, 117, 32, 204, 118, 30, 199, 116, 31, 200, 112, 27, 200, 155, 74, 6, 120,
+    40, 218, 101, 236, 147, 42, 170, 73, 229, 104, 1, 159, 40, 186, 88, 231, 118, 18, 166, 50, 204, 99, 239, 135, 32, 174, 66, 219, 109, 255, 152, 44,
+    188, 85, 234, 122, 17, 169, 56, 206, 103, 167, 102, 53, 236, 121, 54, 239, 136, 34, 213, 131, 25, 190, 110, 21, 174, 88, 6, 167, 70, 242, 157, 59,
+    224, 141, 51, 210, 123, 38, 201, 108, 23, 191, 97, 6, 177, 87, 249, 161, 76, 239, 147, 61, 229, 136, 46, 217, 127, 34, 202, 116, 24, 189, 102, 14,
+    178, 89, 2, 168, 76, 244, 158, 67, 232, 178, 128, 96, 58, 223, 142, 85, 26, 203, 113, 45, 238, 166, 79, 6, 197, 127, 45, 225, 158, 89, 10, 189,
+    120, 51, 232, 153, 83, 15, 197, 119, 46, 234, 162, 85, 12, 199, 128, 52, 233, 164, 94, 19, 199, 129, 60, 241, 166, 94, 25, 208, 133, 60, 247, 175,
+    100, 27, 214, 142, 67, 249, 179, 109, 35, 204, 184, 173, 76, 52, 19, 187, 139, 100, 23, 222, 180, 111, 50, 5, 197, 135, 88, 27, 220, 172, 113, 49,
+    1, 199, 136, 86, 29, 222, 172, 116, 54, 1, 203, 140, 88, 34, 229, 174, 121, 59, 6, 208, 147, 92, 39, 234, 180, 127, 67, 11, 215, 155, 99, 46,
+    243, 187, 134, 75, 19, 222, 164, 106, 54, 214, 208, 216, 164, 116, 99, 70, 0, 221, 194, 145, 92, 61, 25, 225, 187, 154, 107, 60, 26, 244, 193, 154,
+    120, 74, 29, 250, 210, 162, 124, 88, 43, 255, 220, 179, 133, 95, 58, 13, 227, 191, 150, 105, 67, 29, 241, 200, 163, 121, 78, 40, 1, 213, 173, 136,
+    94, 51, 13, 230, 186, 147, 109, 67, 25, 194, 173, 166, 138, 46, 254, 216, 168, 92, 34, 246, 195, 126, 68, 21, 226, 160, 102, 54, 2, 194, 138, 89,
+    36, 230, 174, 124, 71, 10, 210, 160, 105, 46, 247, 196, 142, 83, 28, 233, 179, 120, 65, 14, 216, 157, 103, 52, 253, 194, 140, 89, 205, 198, 205, 195,
+    156, 86, 52, 24, 248, 198, 146, 111, 79, 41, 247, 203, 168, 134, 92, 44, 5, 227, 190, 144, 101, 65, 29, 246, 201, 160, 125, 89, 46, 3, 221, 185,
+    147, 104, 63, 26, 246, 205, 163, 124, 88, 50, 8, 223, 185, 149, 109, 68, 28, 248, 210, 169, 129, 90, 53, 14, 229, 190, 153, 115, 195, 181, 174, 94,
+    30, 250, 199, 111, 61, 15, 199, 132, 85, 28, 210, 157, 106, 38, 232, 182, 121, 54, 1, 203, 136, 78, 26, 220, 157, 103, 47, 239, 181, 128, 65, 4,
+    207, 149, 86, 30, 231, 168, 110, 56, 254, 189, 207, 209, 217, 194, 111, 78, 52, 15, 206, 164, 134, 94, 36, 251, 218, 177, 123, 82, 48, 6, 211, 171,
+    135, 93, 44, 4, 224, 180, 133, 94, 57, 11, 223, 184, 146, 102, 57, 18, 236, 192, 148, 109, 70, 26, 239, 200, 161, 117, 74, 35, 252, 208, 166, 127,
+    87, 43, 2, 219, 178, 134, 93, 55, 14, 226, 218, 236, 255, 253, 223, 166, 146, 132, 112, 74, 36, 16, 254, 228, 190, 162, 142, 121, 90, 57, 33, 13,
+    244, 212, 184, 161, 140, 112, 81, 56, 35, 9, 237, 209, 186, 163, 137, 108, 82, 60, 36, 8, 237, 213, 190, 165, 135, 111, 87, 243, 33, 71, 22, 15,
+    26, 16, 233, 235, 234, 203, 193, 194, 175, 156, 155, 145, 122, 116, 112, 91, 80, 77, 62, 46, 42, 32, 14, 7, 1, 240, 228, 224, 211, 197, 191, 181,
+    166, 158, 151, 136, 126, 119, 106, 94, 87, 77, 63, 55, 47, 34, 23, 16, 5, 248, 240, 231, 73, 214, 87, 188, 231, 61, 160, 252, 60, 137, 232, 66,
+    138, 215, 51, 141, 216, 39, 129, 218, 39, 119, 208, 41, 120, 200, 33, 121, 201, 25, 114, 202, 27, 108, 196, 27, 109, 190, 22, 108, 192, 17, 105, 192,
+    17, 99, 188, 41, 152, 237, 222, 32, 92, 96, 148, 204, 221, 11, 65, 89, 132, 184, 212, 254, 49, 81, 121, 172, 205, 245, 39, 74, 113, 162, 199, 238,
+    31, 68, 107, 156, 194, 233, 25, 63, 103, 150, 190, 229, 20, 60, 99, 146, 186, 226, 16, 57, 95, 142, 183, 221, 12, 53, 94, 138, 180, 219, 10, 51,
+    89, 134, 73, 219, 82, 126, 195, 37, 121, 167, 253, 87, 150, 220, 53, 130, 193, 21, 105, 172, 247, 77, 152, 221, 49, 130, 199, 22, 105, 179, 253, 80,
+    159, 230, 54, 136, 209, 29, 112, 189, 7, 88, 168, 241, 64, 146, 221, 40, 121, 200, 19, 98, 179, 255, 76, 157, 234, 52, 133, 213, 33, 111, 190, 103,
+    25, 173, 39, 104, 222, 92, 207, 38, 150, 16, 128, 223, 79, 199, 54, 154, 11, 129, 240, 86, 200, 61, 170, 19, 133, 250, 102, 209, 67, 183, 35, 143,
+    2, 117, 225, 77, 193, 51, 161, 13, 127, 243, 94, 205, 63, 176, 149, 116, 31, 122, 38, 184, 41, 205, 88, 215, 119, 254, 133, 35, 167, 53, 208, 83,
+    229, 124, 1, 149, 42, 175, 69, 216, 95, 246, 134, 16, 167, 53, 193, 88, 227, 114, 9, 148, 37, 184, 67, 214, 105, 245, 136, 178, 172, 125, 243, 177,
+    116, 15, 179, 114, 30, 187, 118, 41, 198, 125, 51, 212, 134, 61, 227, 145, 72, 242, 157, 83, 1, 170, 95, 16, 184, 108, 30, 199, 120, 45, 215, 134,
+    58, 231, 148, 72, 247, 162, 86, 6, 177, 100, 23, 194, 115, 37, 210, 128, 53, 147, 108, 30, 170, 22, 185, 89, 217, 97, 0, 152, 25, 172, 73, 217,
+    95, 248, 146, 29, 171, 69, 219, 101, 249, 147, 35, 176, 72, 223, 108, 254, 150, 42, 184, 77, 228, 117, 5, 155, 50, 193, 84, 235, 127, 14, 163, 58,
+    203, 91, 242, 134, 193, 195, 104, 7, 214, 102, 28, 225, 115, 50, 235, 135, 72, 244, 158, 93, 1, 182, 111, 20, 207, 128, 43, 230, 145, 67, 252, 165,
+    92, 16, 188, 117, 35, 212, 141, 56, 238, 162, 78, 6, 183, 104, 32, 205, 129, 53, 226, 156, 154, 112, 20, 99, 6, 160, 4, 159, 53, 166, 60, 208,
+    71, 219, 110, 234, 124, 14, 140, 30, 175, 48, 193, 81, 212, 101, 244, 120, 9, 151, 28, 173, 59, 192, 81, 223, 101, 246, 132, 10, 156, 41, 176, 65,
+    204, 186, 171, 115, 243, 158, 94, 13, 157, 85, 13, 167, 84, 13, 180, 87, 13, 191, 96, 17, 198, 107, 22, 204, 120, 30, 209, 130, 41, 216, 139, 53,
+    224, 147, 65, 233, 155, 76, 245, 164, 85, 1, 173, 94, 217, 226, 198, 152, 53, 10, 230, 179, 104, 57, 17, 220, 153, 107, 65, 9, 205, 160, 115, 60,
+    3, 213, 167, 111, 57, 12, 220, 164, 112, 67, 17, 218, 168, 121, 72, 16, 224, 178, 126, 71, 7, 53, 46, 226, 231, 210, 160, 160, 132, 96, 92, 60,
+    34, 26, 249, 227, 218, 184, 167, 154, 122, 107, 90, 60, 47, 27, 0, 242, 221, 196, 183, 159, 136, 122, 97, 77, 62, 36, 171, 131, 62, 243, 163, 66,
+    210, 121, 41, 218, 132, 35, 195, 111, 31, 204, 114, 19, 187, 105, 23, 193, 101, 11, 183, 101, 16, 184, 93, 7, 180, 97, 10, 176, 88, 4, 98, 237,
+    88, 170, 208, 49, 147, 222, 29, 123, 216, 32, 108, 201, 34, 106, 188, 25, 110, 184, 15, 106, 187, 9, 97, 186, 10, 91, 180, 11, 89, 174, 7, 92,
+    184, 144, 59, 157, 83, 241, 108, 28, 180, 62, 234, 126, 16, 186, 75, 228, 140, 28, 185, 94, 238, 142, 48, 193, 99, 3, 150, 56, 213, 108, 14, 167,
+    250, 15, 5, 167, 148, 135, 82, 37, 21, 242, 191, 170, 142, 92, 67, 42, 252, 222, 198, 157, 123, 99, 62, 25, 1, 224, 185, 158, 128, 89, 58, 136,
+    189, 211, 204, 251, 41, 55, 76, 121, 159, 173, 206, 249, 24, 45, 83, 123, 148, 176, 216, 252, 20, 54, 93, 125, 151, 188, 119, 251, 108, 212, 16, 98,
+    205, 55, 140, 218, 63, 167, 5, 86, 183, 30, 127, 213, 50, 152, 251, 83, 175, 21, 120, 211, 46, 79, 164, 217, 195, 2, 47, 50, 108, 148, 164, 219,
+    0, 24, 77, 111, 141, 192, 225, 3, 53, 84, 121, 169, 200, 240, 138, 22, 143, 184, 38, 158, 245, 72, 188, 35, 114, 225, 78, 162, 10, 121, 212, 54,
+    164, 6, 100, 208, 55, 148, 59, 116, 158, 175, 156, 194, 232, 242, 251, 31, 63, 71, 93, 128, 154, 165, 193, 226, 246, 7, 38, 68, 139, 14, 113, 149,
+    10, 101, 163, 20, 104, 182, 35, 115, 202, 52, 131, 224, 71, 149, 246, 89, 169, 199, 131, 48, 141, 54, 229, 107, 252, 168, 64, 202, 115, 18, 157, 65,
+    228, 113, 17, 181, 71, 16, 17, 162, 149, 129, 43, 30, 220, 187, 160, 95, 74, 18, 238, 206, 151, 126, 73, 38, 116, 220, 61, 154, 216, 18, 110, 206,
+    34, 98, 180, 18, 107, 182, 2, 92, 183, 9, 208, 144, 75, 231, 102, 32, 215, 108, 9, 192, 112, 6, 176, 101, 13, 169, 88, 95, 172, 245, 40, 50,
+    120, 192, 237, 19, 87, 153, 196, 247, 58, 119, 163, 229, 183, 135, 71, 215, 159, 110, 45, 213, 155, 102, 35, 213, 154, 99, 106, 191, 18, 70, 96, 179,
+    3, 48, 105, 185, 2, 48, 117, 195, 229, 182, 133, 62, 207, 157, 107, 29, 203, 151, 95, 16, 203, 114, 207, 43, 120, 149, 236, 72, 148, 201, 30, 119,
+    192, 239, 201, 163, 91, 254, 217, 176, 97, 35, 252, 202, 128, 85, 149, 213, 253, 1, 65, 128, 161, 195, 1, 59, 218, 159, 102, 27, 162, 102, 45, 223,
+    128, 66, 85, 148, 215, 23, 49, 85, 151, 217, 13, 49, 206, 136, 69, 251, 120, 41, 232, 160, 57, 191, 106, 26, 203, 115, 0, 156, 75, 252, 149, 159,
+    41, 63, 202, 231, 110, 146, 179, 220, 132, 186, 99, 160, 69, 137, 192, 248, 174, 244, 171, 247, 170, 195, 0, 187, 5, 193, 19, 200, 188, 243, 166, 236,
+    160, 238, 217, 47, 0, 102, 56, 164, 207, 29, 230, 68, 12, 114, 157, 186, 80, 126, 21, 169, 213, 121, 182, 90, 158, 44, 94, 237, 51, 142, 9, 48,
+    170, 123, 233, 252, 109, 161, 64, 232, 147, 222, 187, 161, 138, 250, 245, 248, 2, 6, 19, 244, 237, 238, 48, 103, 165, 31, 68, 114, 253, 230, 201, 139,
+    63, 39, 11, 202, 156, 128, 88, 27, 247, 214, 164, 113, 79, 40, 243, 200, 165, 119, 69, 31, 248, 199, 154, 117, 73, 24, 240, 201, 153, 108, 70, 28,
+    235, 194, 155, 109, 63, 21, 239, 192, 148, 107, 64, 18, 255, 234, 120, 80, 49, 213, 183, 122, 63, 26, 208, 168, 112, 52, 10, 198, 153, 99, 39, 251,
+    187, 140, 86, 27, 236, 174, 126, 72, 14, 223, 163, 112, 59, 1, 209, 150, 99, 46, 245, 195, 137, 87, 34, 234, 183, 126, 74, 21, 220, 170, 112, 61,
+    2, 240, 194, 101, 82, 34, 228, 203, 148, 99, 69, 10, 224, 189, 131, 92, 53, 252, 216, 171, 119, 82, 34, 242, 204, 153, 108, 69, 17, 231, 189, 138,
+    98, 53, 4, 220, 173, 126, 87, 5, 246, 221, 132, 109, 92, 37, 254, 234, 191, 145, 121, 84, 37, 10, 232, 185, 155, 122, 76, 44, 12, 225, 189, 158,
+    116, 79, 48, 8, 225, 194, 156, 116, 85, 48, 7, 231, 194, 155, 121, 87, 46, 12, 233, 8, 252, 236, 194, 138, 127, 112, 66, 34, 19, 249, 207, 183,
+    164, 129, 95, 74, 49, 12, 240, 218, 188, 154, 130, 105, 71, 42, 19, 246, 213, 187, 162, 131, 101, 76, 48, 18, 246, 221, 190, 160, 135, 107, 76, 48,
+    23, 249, 219, 193, 167, 136, 108, 83, 53, 24, 253, 229, 197, 168, 143, 114, 84, 57, 32, 10, 1, 247, 236, 187, 160, 154, 144, 113, 83, 71, 58, 33,
+    4, 244, 230, 207, 179, 161, 146, 125, 98, 79, 63, 42, 17, 252, 236, 216, 191, 170, 154, 134, 110, 89, 72, 53, 29, 8, 246, 228, 205, 183, 165, 146,
+    124, 103, 84, 65, 43, 21, 3, 240, 219, 197, 178, 161, 138, 117, 96, 79, 58, 36, 18, 254, 234, 215, 191, 173, 153, 132, 113, 93, 13, 5, 246, 164,
+    155, 147, 93, 72, 60, 17, 245, 230, 193, 162, 145, 112, 79, 61, 30, 252, 233, 204, 170, 149, 121, 87, 66, 38, 5, 238, 212, 180, 155, 130, 98, 73,
+    48, 16, 247, 222, 190, 164, 139, 108, 82, 58, 15, 9, 5, 218, 181, 181, 171, 128, 114, 107, 81, 51, 41, 26, 250, 232, 220, 195, 170, 157, 139, 112,
+    93, 80, 55, 32, 18, 255, 229, 212, 196, 173, 151, 136, 116, 92, 75, 58, 35, 14, 254, 234, 211, 194, 177, 154, 135, 117, 97, 75, 58, 40, 17, 254,
+    237, 217, 195, 177, 160, 18, 12, 193, 170, 169, 103, 94, 71, 23, 12, 224, 198, 179, 133, 116, 81, 49, 29, 244, 222, 192, 157, 136, 98, 73, 46, 10,
+    244, 209, 181, 156, 120, 97, 65, 34, 10, 231, 205, 176, 145, 120, 86, 59, 20, 17, 6, 191, 196, 185, 136, 134, 116, 77, 71, 49, 16, 7, 239, 211,
+    200, 174, 149, 137, 109, 87, 73, 45, 24, 10, 238, 219, 202, 175, 157, 140, 113, 97, 22, 22, 27, 229, 220, 228, 212, 181, 182, 175, 145, 138, 134, 110,
+    96, 92, 74, 55, 50, 38, 16, 8, 255, 235, 223, 216, 199, 183, 176, 161, 144, 136, 124, 106, 96, 86, 69, 56, 48, 33, 18, 9, 252, 236, 227, 215,
+    24, 26, 39, 36, 251, 2, 12, 2, 236, 239, 243, 230, 217, 219, 218, 204, 196, 197, 194, 180, 175, 176, 169, 158, 155, 154, 146, 136, 135, 132, 123, 115,
+    115, 111, 101, 96, 95, 89, 81, 76, 75, 67, 60, 57, 54, 46, 39, 38, 33, 25, 20, 19, 191, 107, 37, 222, 135, 23, 195, 120, 42, 206, 108, 25,
+    203, 120, 26, 191, 109, 29, 198, 105, 18, 193, 110, 21, 186, 102, 20, 192, 101, 14, 186, 104, 17, 184, 98, 15, 188, 99, 11, 183, 100, 14, 182, 92,
+    12, 184, 181, 87, 3, 97, 5, 177, 58, 192, 103, 254, 126, 30, 187, 63, 216, 118, 0, 147, 49, 193, 80, 237, 130, 14, 168, 64, 205, 101, 255, 141,
+    35, 188, 192, 113, 46, 210, 83, 12, 195, 92, 246, 169, 88, 239, 148, 69, 236, 134, 49, 223, 129, 33, 206, 121, 24, 189, 106, 18, 177, 90, 6, 170,
+    77, 248, 161, 68, 233, 149, 60, 222, 135, 49, 214, 122, 36, 204, 203, 138, 85, 28, 184, 99, 41, 237, 159, 69, 3, 196, 124, 38, 222, 158, 88, 7,
+    187, 121, 53, 231, 154, 86, 18, 199, 121, 51, 240, 166, 89, 17, 206, 134, 58, 241, 173, 102, 27, 208, 139, 69, 229, 191, 158, 43, 11, 232, 143, 95,
+    56, 236, 180, 138, 69, 10, 222, 158, 96, 51, 246, 184, 137, 78, 15, 223, 167, 103, 54, 255, 192, 142, 87, 25, 230, 177, 113, 62, 238, 213, 197, 129,
+    74, 55, 25, 212, 178, 152, 103, 50, 21, 241, 186, 149, 117, 71, 24, 247, 209, 159, 121, 88, 42, 254, 220, 180, 133, 95, 60, 16, 229, 193, 153, 109,
+    71, 34, 245, 204, 168, 217, 175, 143, 100, 4, 210, 172, 125, 49, 247, 204, 155, 86, 29, 239, 189, 123, 67, 19, 224, 161, 105, 57, 5, 199, 144, 94,
+    42, 238, 182, 133, 79, 227, 197, 178, 155, 113, 42, 8, 237, 206, 157, 105, 71, 40, 2, 209, 166, 132, 99, 58, 11, 228, 195, 159, 114, 72, 36, 1,
+    218, 174, 134, 99, 64, 21, 235, 198, 162, 124, 81, 41, 6, 225, 215, 177, 144, 53, 242, 206, 155, 67, 18, 230, 158, 93, 47, 246, 174, 122, 71, 4,
+    199, 149, 90, 24, 227, 174, 108, 50, 255, 194, 131, 78, 226, 201, 184, 153, 67, 33, 9, 228, 164, 123, 94, 55, 255, 214, 182, 142, 89, 49, 16, 230,
+    180, 141, 106, 64, 16, 233, 198, 155, 108, 69, 33, 244, 201, 163, 125, 81, 37, 255, 217, 236, 224, 220, 210, 179, 123, 103, 89, 71, 34, 253, 234, 217,
+    192, 155, 128, 109, 88, 59, 27, 3, 240, 216, 185, 157, 135, 115, 88, 58, 33, 12, 244, 3, 18, 34, 235, 227, 238, 229, 191, 195, 195, 164, 156, 158,
+    140, 121, 121, 113, 90, 86, 82, 63, 53, 50, 36, 21, 18, 8, 247, 241, 235, 219, 207, 90, 195, 47, 144, 186, 17, 117, 211, 20, 98, 194, 29, 102,
+    181, 18, 108, 185, 8, 100, 190, 12, 92, 182, 17, 96, 177, 10, 99, 180, 3, 56, 130, 196, 178, 244, 49, 54, 107, 165, 183, 230, 29, 54, 98, 152,
+    181, 224, 20, 53, 94, 145, 180, 220, 14, 51, 91, 141, 179, 219, 12, 49, 89, 138, 86, 192, 40, 82, 152, 250, 79, 127, 214, 49, 114, 185, 19, 98,
+    162, 247, 76, 144, 220, 51, 127, 197, 25, 107, 178, 1, 85, 159, 233, 61, 142, 213, 38, 115, 251, 130, 250, 61, 180, 51, 167, 0, 113, 236, 94, 191,
+    48, 169, 25, 126, 240, 103, 214, 62, 176, 39, 149, 254, 113, 231, 84, 159, 83, 243, 78, 251, 142, 1, 166, 51, 179, 85, 220, 101, 4, 138, 25, 181,
+    57, 204, 100, 234, 127, 20, 155, 50, 185, 136, 81, 199, 134, 75, 231, 141, 78, 251, 153, 86, 10, 169, 96, 24, 186, 109, 37, 204, 123, 51, 222, 137,
+    65, 240, 153, 79, 0, 169, 93, 151, 70, 242, 126, 236, 144, 50, 180, 61, 222, 119, 249, 142, 44, 190, 69, 224, 122, 6, 150, 49, 199, 82, 231, 130,
+    18, 161, 57, 208, 95, 241, 194, 156, 60, 219, 172, 62, 246, 188, 80, 16, 203, 104, 43, 216, 132, 68, 233, 159, 89, 255, 187, 109, 25, 213, 129, 52,
+    151, 71, 232, 56, 221, 120, 223, 123, 19, 133, 29, 179, 44, 193, 85, 210, 102, 248, 120, 11, 157, 30, 176, 65, 197, 87, 231, 180, 129, 71, 200, 117,
+    56, 232, 122, 52, 238, 137, 55, 242, 155, 63, 247, 169, 75, 254, 179, 90, 6, 188, 105, 16, 196, 118, 207, 183, 154, 109, 13, 228, 194, 145, 71, 26,
+    244, 192, 128, 83, 42, 244, 185, 140, 97, 43, 242, 198, 154, 98, 45, 0, 209, 248, 9, 2, 184, 192, 173, 125, 126, 100, 67, 64, 34, 9, 3, 227,
+    207, 199, 166, 151, 138, 107, 92, 161, 91, 20, 202, 124, 30, 176, 89, 11, 190, 105, 10, 172, 89, 10, 185, 96, 2, 171, 90, 10, 178, 89, 255, 173,
+    90, 6, 175, 85, 196, 46, 130, 170, 13, 114, 190, 0, 96, 191, 8, 85, 180, 15, 88, 172, 9, 95, 170, 2, 94, 176, 255, 87, 167, 103, 17, 118,
+    46, 206, 76, 254, 152, 35, 209, 102, 251, 166, 57, 211, 123, 12, 171, 82, 226, 131, 230, 229, 219, 129, 111, 101, 50, 8, 250, 217, 167, 149, 122, 74,
+    50, 26, 238, 208, 185, 146, 112, 90, 34, 94, 148, 172, 168, 218, 10, 26, 49, 96, 137, 152, 187, 232, 8, 29, 70, 110, 137, 165, 206, 92, 209, 67,
+    174, 237, 66, 175, 27, 115, 195, 42, 148, 243, 70, 168, 17, 114, 202, 39, 143, 243, 49, 122, 177, 158, 224, 16, 21, 82, 124, 143, 199, 238, 8, 62,
+    97, 129, 181, 214, 250, 106, 236, 103, 148, 5, 128, 218, 47, 165, 14, 96, 208, 62, 148, 253, 109, 202, 45, 156, 25, 74, 120, 139, 124, 165, 206, 218,
+    229, 11, 46, 55, 79, 115, 142, 155, 183, 218, 103, 228, 75, 114, 235, 73, 138, 253, 84, 163, 18, 100, 189, 40, 120, 214, 64, 161, 89, 11, 107, 23,
+    201, 82, 230, 149, 47, 187, 101, 6, 146, 55, 220, 233, 232, 125, 116, 100, 17, 7, 200, 168, 144, 80, 61, 6, 228, 198, 144, 78, 180, 25, 122, 188,
+    248, 88, 186, 17, 83, 167, 6, 97, 174, 251, 85, 177, 169, 105, 40, 199, 75, 7, 194, 89, 249, 178, 100, 252, 167, 94, 7, 55, 134, 211, 10, 24,
+    97, 172, 219, 4, 74, 142, 186, 239, 51, 189, 145, 101, 42, 189, 137, 91, 29, 199, 143, 92, 26, 206, 149, 65, 153, 241, 42, 72, 158, 242, 33, 92,
+    175, 249, 41, 112, 190, 189, 145, 101, 34, 184, 137, 90, 15, 192, 141, 88, 10, 199, 73, 170, 12, 94, 127, 217, 57, 135, 191, 22, 113, 187, 198, 165,
+    133, 66, 233, 199, 162, 86, 26, 244, 198, 44, 114, 184, 229, 237, 49, 115, 150, 188, 251, 55, 178, 125, 74, 4, 144, 87, 33, 213, 121, 60, 44, 115,
+    188, 1, 32, 71, 140, 209, 7, 44, 166, 103, 43, 230, 104, 29, 222, 154, 52, 151, 74, 1, 183, 100, 244, 147, 68, 248, 113, 129, 17, 44, 187, 220,
+    102, 141, 143, 191, 109, 168, 86, 150, 62, 133, 157, 220, 152, 227, 159, 238, 164, 160, 229, 166, 246, 181, 11, 195, 153, 216, 147, 222, 150, 231, 183, 21,
+    238, 88, 47, 159, 173, 4, 212, 55, 4, 110, 123, 162, 64, 115, 14, 136, 190, 106, 172, 84, 126, 22, 79, 228, 46, 111, 244, 35, 163, 92, 213, 239,
+    102, 130, 46, 221, 142, 192, 170, 151, 134, 221, 229, 240, 230, 247, 12, 217, 223, 232, 22, 90, 160, 5, 57, 111, 13, 229, 204, 147, 74, 51, 23, 214,
+    168, 140, 100, 40, 4, 227, 178, 127, 93, 55, 3, 216, 182, 137, 87, 50, 12, 219, 174, 138, 95, 46, 6, 224, 177, 132, 94, 52, 4, 219, 181, 135,
+    90, 48, 9, 219, 176, 136, 93, 46, 6, 223, 175, 133, 14, 233, 125, 89, 61, 225, 195, 135, 75, 39, 220, 181, 125, 66, 24, 213, 169, 115, 56, 12,
+    204, 158, 104, 46, 1, 195, 147, 93, 36, 245, 186, 136, 83, 26, 234, 175, 125, 72, 15, 222, 164, 114, 61, 4, 211, 154, 103, 50, 249, 200, 142, 91,
+    38, 238, 189, 132, 79, 27, 227, 177, 15, 239, 199, 111, 94, 46, 240, 215, 160, 111, 82, 23, 238, 203, 145, 107, 68, 13, 233, 188, 137, 101, 53, 6,
+    225, 174, 130, 91, 40, 255, 213, 162, 123, 78, 30, 246, 200, 153, 114, 65, 22, 16, 246, 228, 142, 120, 104, 49, 10, 246, 203, 158, 135, 98, 51, 25,
+    247, 201, 172, 140, 95, 63, 32, 245, 210, 180, 139, 102, 72, 32, 250, 219, 182, 142, 111, 74, 34, 2, 222, 182, 149, 115, 75, 41, 6, 223, 188, 156,
+    116, 80, 16, 252, 244, 205, 150, 139, 124, 78, 47, 32, 6, 221, 198, 179, 145, 111, 91, 67, 31, 3, 238, 208, 175, 152, 128, 94, 66, 43, 15, 238,
+    213, 188, 157, 127, 104, 76, 44, 18, 249, 219, 189, 164, 137, 105, 78, 53, 24, 250, 224, 198, 167, 139, 114, 85, 54, 28, 4, 228, 199, 174, 145, 115,
+    89, 64, 33, 4, 234, 207, 176, 148, 122, 93, 65, 38, 10, 239, 209, 183, 154, 124, 98, 71, 41, 14, 243, 215, 186, 158, 131, 101, 73, 47, 19, 244,
+    17, 2, 0, 247, 199, 172, 166, 156, 126, 96, 84, 73, 48, 19, 4, 247, 225, 198, 180, 167, 145, 119, 101, 86, 66, 41, 21, 5, 242, 217, 197, 181,
+    162, 138, 117, 100, 81, 58, 37, 19, 1, 234, 213, 195, 177, 154, 133, 114, 96, 74, 52, 34, 15, 250, 228, 209, 192, 170, 148, 128, 110, 89, 67, 49,
+    29, 9, 244, 223, 205, 184, 162, 142, 124, 104, 82, 61, 43, 23, 1, 237, 218, 199, 177, 156, 137, 118, 97, 76, 57, 37, 16, 251, 231, 213, 191, 171,
+    18, 7, 255, 175, 168, 159, 106, 84, 73, 31, 3, 245, 209, 178, 162, 130, 98, 80, 50, 17, 254, 226, 193, 172, 145, 112, 91, 64, 31, 9, 239, 207,
+    183, 159, 126, 102, 77, 45, 20, 252, 220, 194, 170, 138, 113, 88, 58, 31, 7, 233, 206, 181, 151, 124, 99, 70, 45, 19, 13, 15, 230, 193, 193, 184,
+    141, 127, 121, 95, 66, 57, 43, 12, 251, 240, 216, 191, 179, 162, 135, 117, 104, 80, 58, 44, 25, 0, 239, 224, 201, 180, 165, 145, 121, 104, 88, 65,
+    44, 29, 9, 242, 225, 207, 185, 165, 148, 128, 106, 89, 71, 48, 29, 13, 248, 226, 209, 191, 168, 150, 132, 111, 92, 73, 53, 32, 14, 252, 231, 210,
+    193, 173, 152, 134, 115, 94, 74, 57, 37, 16, 253, 235, 214, 194, 176, 156, 135, 117, 98, 78, 58, 40, 20, 17, 204, 182, 181, 115, 106, 84, 36, 26,
+    239, 214, 195, 151, 134, 101, 69, 50, 10, 244, 215, 181, 161, 124, 99, 72, 37, 15, 237, 209, 184, 149, 126, 94, 64, 40, 5, 236, 207, 175, 150, 117,
+    90, 62, 30, 5, 229, 201, 174, 141, 115, 85, 55, 29, 252, 226, 194, 165, 21, 23, 18, 203, 208, 197, 149, 147, 130, 92, 86, 65, 34, 26, 3, 231,
+    221, 196, 172, 160, 133, 112, 99, 71, 51, 37, 10, 247, 231, 204, 187, 169, 142, 126, 107, 81, 65, 45, 20, 4, 22, 29, 39, 241, 232, 241, 225, 194,
+    196, 190, 161, 155, 152, 129, 116, 113, 96, 78, 73, 62, 41, 34, 25, 6, 251, 243, 226, 212, 205, 191, 174, 166, 154, 137, 126, 117, 100, 87, 79, 64,
+    49, 40, 27, 11, 2, 246, 229, 218, 208, 193, 180, 170, 156, 141, 131, 119, 101, 93, 81, 65, 54, 44, 28, 13, 5, 23, 34, 51, 49, 7, 14, 25,
+    16, 251, 255, 4, 248, 235, 239, 239, 226, 219, 221, 218, 206, 201, 202, 196, 185, 183, 183, 175, 166, 165, 162, 153, 146, 145, 141, 132, 127, 126, 120, 111,
+    108, 106, 98, 91, 88, 85, 77, 71, 69, 65, 56, 51, 49, 43, 35, 31, 28, 20, 15, 11, 7, 1, 250, 247, 240, 235, 231, 227, 221, 214, 210, 207,
+    200, 194, 190, 185, 179, 173, 170, 165, 158, 153, 149, 192, 115, 48, 233, 146, 35, 207, 134, 57, 222, 125, 43, 222, 140, 48, 213, 133, 53, 223, 131, 45,
+    220, 138, 49, 215, 131, 50, 222, 132, 44, 217, 135, 48, 215, 129, 47, 219, 131, 43, 215, 132, 46, 214, 126, 44, 215, 129, 41, 211, 128, 44, 212, 125,
+    40, 213, 127, 38, 208, 125, 41, 210, 122, 37, 181, 96, 14, 109, 17, 189, 71, 206, 118, 14, 144, 49, 207, 84, 238, 141, 24, 172, 75, 220, 107, 9,
+    158, 43, 198, 94, 235, 132, 30, 173, 66, 219, 109, 0, 154, 46, 191, 88, 238, 193, 122, 57, 221, 95, 24, 208, 107, 6, 187, 107, 3, 169, 91, 4,
+    158, 74, 249, 156, 60, 234, 150, 53, 219, 136, 48, 208, 121, 37, 201, 108, 24, 193, 99, 9, 181, 91, 254, 166, 81, 245, 154, 68, 236, 143, 54, 225,
+    135, 42, 211, 125, 33, 198, 111, 24, 188, 99, 12, 179, 87, 255, 169, 77, 243, 204, 147, 96, 39, 196, 112, 55, 253, 176, 88, 22, 217, 146, 62, 246,
+    183, 114, 34, 215, 149, 82, 4, 183, 116, 48, 230, 152, 82, 15, 198, 121, 49, 237, 166, 90, 17, 204, 134, 58, 240, 170, 101, 27, 207, 137, 68, 250,
+    175, 104, 35, 218, 142, 70, 1, 185, 110, 38, 224, 153, 78, 4, 190, 120, 46, 230, 201, 170, 55, 23, 245, 157, 111, 73, 255, 200, 160, 93, 34, 247,
+    184, 123, 79, 19, 213, 166, 108, 46, 254, 198, 135, 86, 30, 224, 174, 119, 57, 6, 208, 145, 94, 40, 235, 181, 128, 67, 14, 217, 156, 101, 49, 243,
+    189, 137, 77, 21, 225, 165, 109, 57, 254, 197, 145, 86, 30, 240, 223, 208, 140, 87, 69, 40, 229, 196, 171, 124, 73, 45, 10, 212, 175, 145, 99, 53,
+    20, 239, 189, 152, 119, 73, 29, 251, 212, 165, 127, 92, 48, 5, 225, 185, 140, 102, 65, 21, 235, 200, 158, 114, 77, 39, 250, 210, 173, 132, 88, 51,
+    12, 224, 184, 146, 105, 62, 24, 241, 197, 158, 120, 78, 36, 220, 186, 154, 112, 16, 224, 187, 142, 68, 12, 227, 178, 111, 55, 10, 216, 152, 96, 49,
+    254, 191, 136, 88, 36, 230, 175, 126, 74, 14, 214, 165, 111, 52, 254, 203, 150, 91, 36, 242, 187, 129, 75, 24, 226, 167, 113, 230, 208, 190, 167, 126,
+    57, 24, 255, 226, 178, 128, 95, 65, 29, 237, 194, 161, 129, 88, 41, 3, 226, 190, 146, 103, 67, 33, 250, 206, 166, 131, 96, 53, 11, 229, 194, 155,
+    113, 72, 36, 255, 215, 173, 134, 98, 60, 19, 234, 196, 160, 121, 79, 39, 3, 221, 180, 139, 101, 64, 25, 240, 201, 164, 126, 219, 188, 156, 65, 0,
+    221, 172, 87, 39, 252, 182, 118, 73, 17, 202, 150, 101, 34, 229, 180, 121, 55, 3, 205, 140, 82, 31, 225, 163, 110, 54, 246, 189, 136, 74, 13, 216,
+    158, 96, 40, 241, 231, 213, 195, 165, 81, 49, 27, 248, 186, 147, 119, 81, 26, 242, 211, 171, 119, 80, 46, 6, 212, 172, 138, 96, 48, 9, 229, 186,
+    140, 101, 64, 20, 231, 193, 155, 112, 67, 28, 246, 202, 158, 120, 81, 37, 250, 211, 172, 128, 85, 46, 7, 218, 176, 138, 97, 53, 12, 229, 188, 144,
+    103, 65, 23, 236, 242, 236, 231, 223, 194, 139, 121, 110, 94, 58, 23, 4, 244, 220, 185, 158, 139, 119, 90, 58, 35, 16, 248, 217, 189, 167, 146, 119,
+    89, 64, 43, 18, 246, 218, 196, 173, 148, 118, 93, 71, 46, 19, 248, 223, 201, 10, 29, 45, 248, 242, 0, 248, 213, 218, 220, 191, 183, 186, 169, 151,
+    152, 144, 122, 118, 114, 95, 84, 82, 68, 52, 49, 40, 22, 16, 10, 249, 238, 234, 221, 207, 201, 192, 177, 169, 162, 147, 137, 130, 117, 105, 98, 88,
+    73, 66, 57, 44, 33, 97, 206, 59, 158, 202, 35, 138, 233, 44, 124, 221, 58, 131, 211, 48, 139, 216, 40, 131, 222, 44, 124, 214, 48, 127, 208, 41,
+    130, 210, 35, 123, 212, 37, 118, 206, 38, 120, 201, 33, 119, 203, 28, 116, 64, 141, 208, 192, 5, 68, 75, 131, 190, 210, 2, 58, 84, 129, 183, 212,
+    255, 52, 84, 126, 177, 211, 252, 46, 82, 122, 171, 209, 248, 41, 78, 118, 166, 205, 244, 36, 75, 114, 161, 201, 240, 31, 70, 110, 156, 196, 236, 26,
+    66, 105, 151, 192, 230, 21, 61, 101, 146, 95, 203, 52, 97, 169, 14, 102, 151, 240, 77, 142, 214, 49, 129, 193, 22, 108, 176, 252, 83, 159, 228, 57,
+    138, 208, 31, 115, 189, 7, 90, 170, 241, 65, 147, 220, 40, 123, 200, 17, 99, 179, 252, 74, 156, 231, 50, 131, 209, 28, 107, 187, 7, 83, 164, 124,
+    6, 143, 10, 79, 201, 75, 193, 26, 141, 10, 124, 221, 79, 200, 57, 158, 16, 135, 246, 93, 207, 70, 179, 28, 143, 4, 113, 219, 78, 193, 46, 154,
+    13, 128, 236, 88, 203, 61, 171, 23, 138, 168, 94, 0, 94, 14, 164, 25, 192, 78, 208, 115, 251, 133, 36, 169, 57, 212, 89, 235, 132, 9, 157, 51,
+    185, 79, 226, 106, 1, 145, 27, 178, 64, 204, 99, 238, 125, 19, 158, 47, 195, 195, 148, 95, 216, 154, 97, 0, 168, 106, 24, 184, 117, 41, 200, 128,
+    56, 218, 140, 69, 235, 153, 81, 252, 167, 94, 12, 181, 106, 27, 195, 119, 41, 210, 131, 55, 225, 144, 68, 241, 158, 81, 0, 171, 95, 14, 185, 107,
+    30, 162, 82, 0, 143, 1, 168, 76, 207, 90, 252, 150, 25, 173, 76, 221, 101, 255, 153, 37, 180, 79, 228, 111, 3, 157, 46, 187, 82, 234, 119, 9,
+    161, 53, 194, 87, 238, 127, 14, 165, 59, 201, 92, 243, 134, 21, 169, 64, 205, 168, 75, 238, 193, 87, 16, 217, 110, 47, 234, 136, 75, 248, 163, 100,
+    8, 191, 120, 29, 217, 138, 53, 241, 156, 78, 7, 176, 103, 26, 198, 127, 45, 222, 150, 65, 247, 170, 87, 14, 162, 83, 247, 75, 243, 146, 250, 152,
+    49, 164, 60, 210, 75, 224, 116, 242, 133, 23, 150, 40, 185, 58, 204, 92, 223, 112, 255, 130, 19, 162, 38, 183, 69, 202, 90, 232, 109, 254, 139, 17,
+    162, 47, 181, 69, 191, 141, 87, 220, 140, 82, 4, 151, 83, 13, 169, 87, 18, 187, 95, 22, 200, 105, 27, 208, 118, 33, 215, 131, 41, 220, 141, 51,
+    227, 149, 63, 234, 156, 74, 241, 163, 83, 251, 170, 91, 6, 177, 99, 218, 195, 171, 130, 37, 255, 223, 175, 102, 58, 20, 224, 160, 114, 73, 18, 215,
+    170, 126, 70, 13, 224, 178, 122, 68, 22, 231, 174, 122, 76, 26, 227, 176, 129, 79, 23, 230, 183, 131, 76, 4, 22, 19, 206, 217, 201, 154, 157, 132,
+    98, 96, 66, 41, 35, 2, 237, 228, 195, 178, 165, 133, 118, 101, 70, 57, 37, 10, 252, 230, 204, 191, 166, 143, 170, 104, 37, 224, 150, 57, 205, 119,
+    42, 221, 137, 41, 203, 120, 40, 214, 124, 30, 198, 116, 34, 204, 112, 22, 193, 110, 26, 192, 101, 14, 187, 104, 16, 181, 93, 8, 95, 209, 64, 153,
+    196, 41, 144, 221, 32, 127, 223, 40, 116, 210, 44, 117, 199, 36, 121, 195, 25, 116, 197, 19, 107, 195, 18, 99, 188, 18, 96, 179, 12, 96, 177, 117,
+    36, 141, 73, 235, 106, 29, 183, 67, 241, 134, 25, 196, 86, 239, 151, 39, 196, 105, 248, 152, 58, 202, 108, 11, 158, 63, 220, 113, 19, 240, 243, 239,
+    153, 139, 130, 81, 39, 26, 248, 198, 179, 152, 103, 78, 53, 7, 233, 209, 168, 133, 109, 72, 33, 9, 231, 191, 164, 133, 93, 44, 108, 169, 198, 196,
+    248, 42, 58, 81, 128, 167, 183, 217, 4, 35, 56, 94, 134, 159, 186, 226, 5, 29, 62, 100, 131, 156, 193, 102, 225, 89, 201, 10, 97, 207, 59, 147,
+    226, 72, 177, 15, 97, 194, 41, 138, 223, 60, 162, 4, 92, 183, 27, 125, 216, 50, 60, 138, 199, 185, 254, 47, 53, 113, 156, 173, 229, 10, 35, 88,
+    122, 152, 203, 235, 12, 61, 92, 129, 175, 206, 244, 117, 253, 127, 176, 35, 159, 249, 78, 196, 45, 125, 236, 89, 173, 21, 131, 222, 63, 173, 13, 107,
+    215, 60, 152, 36, 92, 144, 168, 154, 196, 238, 250, 4, 41, 74, 82, 104, 139, 164, 175, 202, 235, 254, 14, 44, 73, 114, 247, 100, 143, 10, 104, 169,
+    28, 114, 192, 46, 126, 213, 63, 141, 233, 79, 157, 252, 95, 174, 173, 109, 37, 137, 55, 233, 114, 4, 178, 75, 213, 126, 29, 167, 74, 236, 121, 24,
+    187, 76, 245, 252, 152, 146, 131, 49, 38, 230, 197, 171, 106, 84, 28, 248, 215, 159, 132, 79, 43, 90, 201, 52, 153, 219, 24, 119, 216, 45, 109, 191,
+    28, 117, 191, 10, 99, 189, 13, 182, 127, 68, 230, 107, 39, 224, 118, 20, 203, 123, 16, 185, 109, 19, 174, 93, 68, 157, 240, 41, 56, 128, 201, 247,
+    30, 98, 163, 205, 255, 65, 124, 167, 203, 169, 130, 74, 221, 168, 120, 56, 224, 165, 112, 43, 220, 160, 104, 80, 178, 15, 73, 103, 188, 14, 59, 115,
+    195, 11, 56, 124, 200, 204, 171, 132, 66, 215, 167, 118, 40, 214, 160, 104, 23, 208, 89, 196, 43, 126, 157, 246, 83, 159, 211, 39, 126, 198, 215, 193,
+    164, 97, 7, 227, 187, 108, 45, 3, 208, 132, 62, 142, 215, 4, 11, 76, 139, 171, 204, 8, 63, 196, 154, 105, 35, 173, 113, 55, 232, 136, 71, 63,
+    144, 220, 32, 60, 96, 161, 226, 20, 53, 186, 133, 74, 4, 131, 52, 242, 168, 63, 172, 104, 33, 213, 126, 10, 165, 81, 0, 133, 159, 48, 73, 213,
+    241, 118, 152, 164, 221, 140, 196, 110, 169, 76, 142, 178, 250, 183, 255, 182, 0, 176, 183, 3, 196, 16, 203, 27, 205, 177, 247, 176, 247, 170, 244, 207,
+    52, 11, 112, 64, 170, 198, 35, 240, 78, 20, 118, 149, 193, 91, 136, 28, 163, 221, 132, 191, 95, 154, 52, 105, 246, 55, 139, 18, 59, 178, 121, 243,
+    6, 116, 161, 75, 242, 152, 223, 198, 170, 142, 252, 0, 1, 5, 17, 27, 249, 248, 245, 54, 113, 170, 37, 79, 118, 235, 204, 187, 140, 78, 62, 40,
+    234, 189, 162, 123, 62, 25, 248, 198, 147, 112, 73, 19, 232, 197, 151, 101, 62, 24, 230, 185, 147, 104, 55, 14, 231, 184, 138, 99, 57, 9, 223, 184,
+    138, 92, 51, 11, 219, 176, 136, 92, 46, 5, 221, 173, 130, 89, 47, 0, 215, 172, 237, 208, 109, 85, 67, 239, 214, 155, 97, 61, 243, 202, 146, 86,
+    44, 232, 186, 131, 72, 27, 219, 171, 117, 58, 11, 205, 156, 102, 44, 253, 192, 142, 88, 31, 238, 179, 128, 74, 17, 224, 165, 115, 61, 4, 210, 152,
+    101, 47, 247, 197, 139, 87, 34, 233, 184, 126, 74, 21, 221, 170, 113, 61, 8, 206, 157, 100, 49, 251, 195, 238, 216, 186, 110, 103, 62, 3, 237, 182,
+    133, 103, 45, 2, 223, 164, 125, 85, 29, 247, 202, 150, 113, 65, 16, 234, 183, 138, 99, 47, 5, 219, 167, 127, 82, 33, 249, 202, 155, 115, 65, 22,
+    236, 186, 144, 100, 51, 8, 240, 223, 217, 144, 132, 122, 70, 32, 12, 225, 180, 155, 118, 70, 43, 8, 217, 187, 154, 108, 75, 43, 255, 220, 189, 146,
+    109, 78, 38, 255, 224, 185, 145, 113, 76, 35, 3, 223, 182, 148, 114, 73, 38, 4, 220, 185, 151, 111, 75, 41, 3, 221, 187, 149, 241, 231, 235, 210,
+    164, 158, 145, 101, 69, 54, 27, 241, 217, 197, 162, 127, 106, 80, 43, 15, 249, 218, 184, 161, 135, 101, 72, 48, 19, 242, 216, 191, 159, 129, 104, 76,
+    44, 17, 248, 217, 186, 161, 133, 102, 74, 49, 18, 244, 218, 191, 160, 131, 106, 77, 46, 19, 250, 218, 189, 164, 135, 104, 77, 52, 21, 247, 221, 194,
+    163, 135, 109, 79, 50, 24, 252, 224, 194, 167, 138, 108, 82, 54, 24, 253, 226, 197, 168, 141, 113, 83, 55, 28, 0, 225, 199, 172, 243, 238, 249, 254,
+    214, 192, 188, 178, 148, 118, 105, 92, 66, 36, 20, 6, 239, 210, 192, 177, 155, 128, 109, 93, 72, 46, 26, 9, 245, 220, 199, 182, 162, 138, 116, 99,
+    80, 56, 34, 16, 253, 230, 208, 190, 171, 148, 126, 108, 88, 66, 44, 25, 6, 240, 218, 199, 181, 159, 137, 117, 98, 77, 55, 36, 16, 251, 230, 209,
+    190, 170, 148, 127, 108, 88, 67, 45, 27, 6, 241, 219, 201, 181, 159, 138, 119, 99, 78, 57, 38, 18, 253, 231, 211, 193, 171, 150, 245, 244, 251, 185,
+    185, 180, 127, 106, 94, 51, 22, 7, 226, 194, 177, 144, 110, 92, 61, 27, 7, 234, 200, 179, 151, 117, 95, 67, 34, 11, 240, 207, 183, 157, 124, 100,
+    74, 42, 16, 247, 215, 189, 164, 132, 106, 81, 50, 23, 254, 224, 196, 171, 141, 113, 89, 59, 33, 6, 232, 203, 179, 150, 121, 94, 68, 38, 246, 252,
+    13, 242, 212, 215, 206, 163, 148, 141, 114, 84, 73, 58, 26, 8, 251, 226, 201, 187, 169, 141, 123, 109, 84, 61, 46, 27, 1, 240, 224, 200, 178, 162,
+    142, 118, 100, 83, 60, 39, 23, 2, 235, 217, 199, 176, 156, 138, 119, 96, 79, 60, 37, 18, 1, 235, 214, 196, 177, 155, 135, 118, 97, 77, 58, 38,
+    16, 253, 235, 214, 193, 176, 156, 134, 116, 97, 76, 55, 38, 17, 252, 233, 215, 194, 174, 156, 136, 115, 96, 77, 56, 36, 18, 254, 232, 214, 248, 1,
+    205, 196, 201, 137, 128, 105, 57, 46, 1, 231, 211, 165, 147, 112, 80, 59, 18, 252, 222, 186, 165, 127, 101, 74, 38, 16, 237, 208, 183, 147, 123, 91,
+    60, 35, 0, 230, 201, 168, 143, 109, 82, 54, 21, 251, 219, 190, 163, 130, 104, 72, 42, 16, 239, 212, 180, 151, 125, 93, 65, 36, 4, 236, 202, 175,
+    250, 9, 22, 219, 229, 219, 171, 168, 150, 110, 103, 81, 48, 39, 14, 242, 231, 204, 179, 166, 138, 116, 102, 74, 53, 38, 10, 247, 230, 202, 184, 166,
+    138, 121, 102, 75, 59, 38, 12, 252, 229, 206, 189, 165, 142, 126, 251, 17, 46, 2, 254, 7, 246, 215, 215, 208, 177, 170, 166, 141, 127, 122, 105, 85,
+    79, 67, 45, 37, 27, 7, 251, 243, 225, 210, 202, 187, 170, 161, 149, 131, 120, 110, 92, 79, 70, 54, 40, 30, 16, 0, 246, 234, 217, 206, 195, 179,
+    166, 155, 141, 126, 116, 103, 85, 76, 64, 48, 36, 26, 10, 251, 242, 229, 213, 203, 190, 175, 164, 152, 137, 125, 253, 25, 60, 67, 29, 36, 46, 36,
+    13, 16, 19, 6, 248, 249, 249, 235, 226, 227, 223, 209, 204, 204, 197, 186, 182, 181, 172, 163, 161, 158, 148, 141, 139, 134, 124, 119, 117, 111, 102, 97,
+    95, 87, 79, 76, 72, 64, 57, 55, 50, 41, 36, 33, 27, 19, 15, 11, 3, 253, 249, 245, 238, 231, 228, 220, 216, 211, 207, 201, 194, 190, 186, 179,
+    173, 168, 163, 157, 151, 147, 142, 135, 130, 127, 121, 115, 109, 106, 99, 92, 89, 170, 106, 56, 251, 167, 56, 228, 153, 75, 238, 140, 56, 234, 150, 56,
+    221, 139, 58, 227, 134, 47, 221, 138, 49, 214, 129, 47, 218, 127, 39, 211, 128, 41, 207, 121, 37, 209, 121, 32, 203, 120, 33, 201, 113, 30, 201, 114,
+    26, 196, 112, 27, 195, 108, 23, 195, 108, 21, 190, 106, 21, 190, 102, 16, 190, 160, 89, 25, 128, 38, 211, 91, 225, 135, 29, 158, 61, 217, 93, 246,
+    148, 30, 176, 78, 222, 108, 8, 157, 41, 195, 91, 231, 127, 24, 166, 58, 211, 101, 247, 144, 36, 180, 77, 226, 113, 9, 160, 48, 198, 94, 172, 118,
+    70, 242, 117, 45, 228, 124, 22, 201, 119, 14, 178, 99, 10, 164, 78, 252, 158, 61, 233, 148, 51, 215, 132, 43, 202, 115, 30, 193, 99, 15, 183, 89,
+    254, 169, 79, 241, 153, 67, 231, 139, 52, 220, 127, 37, 208, 117, 24, 193, 106, 14, 179, 92, 4, 167, 78, 247, 157, 65, 233, 147, 55, 220, 184, 145,
+    112, 60, 217, 133, 74, 14, 191, 101, 34, 227, 154, 68, 252, 187, 117, 35, 215, 149, 80, 2, 180, 111, 43, 224, 145, 75, 7, 189, 111, 38, 226, 154,
+    77, 4, 191, 120, 44, 225, 155, 85, 10, 190, 120, 50, 232, 157, 85, 15, 198, 123, 50, 237, 164, 89, 16, 202, 131, 56, 237, 167, 97, 22, 211, 202,
+    186, 76, 45, 9, 175, 127, 87, 11, 211, 169, 100, 39, 251, 187, 125, 79, 18, 211, 164, 104, 41, 248, 191, 127, 78, 21, 214, 164, 108, 46, 249, 195,
+    132, 80, 25, 220, 166, 112, 50, 252, 199, 138, 83, 30, 224, 170, 117, 57, 1, 204, 144, 88, 35, 232, 175, 122, 63, 6, 210, 152, 93, 41, 221, 227,
+    226, 162, 108, 89, 58, 244, 209, 182, 133, 81, 51, 15, 215, 177, 145, 98, 51, 17, 235, 185, 146, 112, 66, 21, 242, 202, 154, 116, 80, 35, 247, 211,
+    170, 125, 87, 49, 4, 218, 182, 140, 95, 58, 19, 230, 190, 153, 110, 67, 29, 246, 202, 161, 124, 82, 39, 1, 218, 174, 134, 96, 54, 12, 202, 192,
+    174, 134, 37, 243, 204, 156, 80, 22, 235, 185, 116, 58, 12, 217, 151, 94, 46, 250, 186, 130, 81, 28, 222, 166, 116, 62, 2, 202, 152, 97, 37, 238,
+    187, 133, 74, 19, 224, 169, 110, 55, 3, 206, 147, 93, 41, 243, 183, 129, 77, 213, 217, 210, 189, 146, 75, 40, 12, 236, 187, 135, 100, 69, 31, 237,
+    194, 159, 126, 83, 36, 253, 219, 182, 136, 93, 57, 21, 237, 193, 152, 116, 80, 37, 250, 212, 176, 137, 94, 53, 16, 235, 195, 152, 113, 77, 39, 253,
+    211, 174, 137, 97, 55, 16, 235, 197, 156, 115, 77, 39, 0, 215, 176, 139, 100, 204, 199, 177, 86, 19, 238, 187, 99, 49, 4, 188, 122, 75, 18, 201,
+    149, 97, 29, 224, 174, 113, 46, 249, 195, 128, 70, 18, 212, 148, 95, 38, 230, 172, 118, 56, 251, 197, 139, 76, 20, 220, 157, 99, 44, 242, 177, 217,
+    226, 217, 186, 100, 65, 40, 3, 194, 153, 123, 84, 27, 242, 209, 168, 115, 74, 40, 254, 203, 163, 127, 85, 35, 252, 215, 172, 124, 85, 48, 2, 213,
+    174, 136, 92, 47, 8, 225, 181, 137, 98, 59, 14, 227, 188, 149, 104, 61, 22, 238, 194, 152, 113, 72, 29, 243, 205, 163, 119, 78, 40, 255, 211, 229,
+    251, 253, 244, 212, 154, 134, 120, 101, 63, 26, 6, 244, 219, 182, 153, 134, 112, 82, 49, 25, 5, 236, 204, 175, 153, 131, 103, 72, 47, 25, 0, 227,
+    199, 175, 153, 127, 97, 71, 48, 24, 252, 224, 200, 177, 152, 121, 97, 73, 0, 46, 67, 12, 3, 14, 4, 222, 224, 224, 193, 184, 185, 167, 147, 146,
+    137, 114, 108, 104, 83, 72, 69, 54, 38, 33, 23, 5, 254, 247, 230, 218, 214, 200, 186, 180, 170, 154, 146, 139, 124, 113, 106, 93, 80, 73, 63, 49,
+    41, 32, 19, 8, 1, 246, 233, 87, 225, 81, 177, 219, 48, 148, 241, 49, 127, 222, 57, 129, 207, 43, 133, 208, 31, 121, 210, 31, 111, 200, 32, 111,
+    191, 24, 111, 191, 15, 103, 192, 16, 97, 184, 15, 97, 178, 9, 96, 178, 4, 92, 178, 3, 85, 56, 160, 229, 211, 20, 80, 84, 137, 194, 211, 2,
+    56, 81, 124, 176, 204, 246, 41, 73, 113, 163, 197, 236, 30, 65, 104, 153, 189, 228, 20, 57, 96, 144, 182, 221, 13, 51, 90, 137, 176, 215, 6, 46,
+    85, 131, 171, 211, 1, 41, 80, 126, 168, 206, 253, 38, 79, 122, 166, 90, 224, 73, 115, 183, 25, 109, 156, 243, 77, 141, 211, 44, 122, 185, 13, 97,
+    164, 239, 69, 144, 213, 40, 121, 190, 12, 95, 169, 242, 69, 148, 218, 42, 124, 197, 16, 99, 176, 249, 74, 154, 227, 49, 131, 206, 25, 106, 185, 4,
+    82, 164, 240, 61, 143, 220, 39, 121, 27, 163, 27, 92, 210, 81, 197, 28, 140, 7, 120, 215, 71, 191, 46, 146, 3, 121, 231, 77, 191, 52, 161, 9,
+    123, 239, 92, 198, 56, 171, 23, 130, 245, 104, 211, 63, 179, 37, 148, 253, 113, 228, 79, 189, 169, 116, 20, 110, 26, 173, 30, 195, 79, 206, 111, 245,
+    125, 27, 159, 45, 199, 75, 220, 116, 247, 139, 32, 165, 59, 205, 84, 235, 122, 4, 155, 40, 180, 75, 214, 100, 250, 133, 23, 169, 52, 199, 89, 198,
+    170, 114, 231, 165, 105, 4, 169, 105, 21, 179, 110, 33, 190, 117, 43, 204, 125, 52, 218, 135, 62, 232, 146, 72, 246, 158, 83, 3, 171, 94, 17, 186,
+    106, 30, 201, 120, 43, 216, 133, 57, 231, 147, 71, 247, 162, 86, 9, 181, 102, 167, 104, 19, 157, 11, 174, 79, 208, 88, 247, 144, 17, 164, 65, 209,
+    87, 240, 137, 20, 162, 59, 208, 90, 238, 135, 23, 164, 59, 210, 95, 240, 136, 28, 169, 62, 213, 102, 246, 140, 35, 178, 70, 219, 113, 255, 149, 44,
+    213, 190, 93, 251, 202, 92, 18, 216, 107, 42, 227, 127, 64, 235, 150, 85, 248, 173, 102, 10, 196, 117, 31, 219, 133, 55, 239, 151, 79, 2, 173, 102,
+    20, 197, 126, 41, 222, 146, 63, 246, 168, 90, 173, 104, 8, 87, 251, 150, 251, 150, 45, 158, 52, 200, 63, 211, 101, 225, 115, 4, 130, 20, 164, 36,
+    181, 69, 199, 88, 231, 106, 250, 137, 13, 158, 44, 177, 66, 208, 86, 231, 118, 251, 142, 28, 163, 204, 162, 103, 231, 147, 85, 4, 148, 77, 5, 159,
+    76, 5, 172, 78, 4, 181, 86, 7, 187, 96, 10, 191, 107, 17, 196, 116, 26, 202, 124, 38, 209, 132, 50, 218, 140, 61, 230, 151, 71, 245, 162, 233,
+    216, 186, 140, 43, 1, 221, 171, 95, 49, 9, 211, 145, 98, 56, 0, 195, 149, 104, 48, 246, 201, 154, 98, 43, 253, 206, 149, 97, 51, 2, 203, 153,
+    106, 57, 2, 210, 165, 115, 21, 42, 33, 215, 221, 201, 151, 151, 124, 88, 84, 52, 25, 17, 239, 217, 207, 173, 156, 142, 109, 94, 77, 46, 33, 12,
+    241, 227, 206, 181, 168, 143, 122, 184, 122, 50, 232, 153, 57, 201, 113, 33, 210, 124, 26, 187, 102, 21, 194, 103, 8, 175, 92, 10, 179, 87, 253, 168,
+    86, 1, 168, 78, 248, 165, 82, 253, 162, 77, 250, 110, 227, 77, 160, 199, 40, 139, 214, 21, 115, 208, 24, 99, 191, 24, 95, 177, 13, 97, 171, 1,
+    91, 172, 250, 82, 171, 250, 76, 166, 254, 76, 161, 251, 194, 134, 47, 147, 74, 233, 100, 20, 172, 53, 225, 117, 7, 176, 65, 217, 127, 15, 171, 80,
+    224, 127, 33, 178, 84, 244, 136, 42, 199, 2, 4, 249, 157, 139, 126, 74, 29, 13, 233, 182, 161, 132, 81, 55, 30, 239, 209, 184, 143, 108, 84, 47,
+    9, 241, 209, 171, 145, 115, 63, 125, 178, 201, 195, 243, 33, 47, 67, 112, 150, 163, 196, 238, 12, 32, 70, 109, 134, 161, 201, 237, 5, 39, 79, 111,
+    138, 176, 121, 240, 97, 203, 8, 90, 197, 46, 132, 209, 53, 157, 249, 74, 170, 17, 113, 198, 35, 137, 236, 68, 160, 6, 106, 199, 36, 79, 153, 206,
+    185, 250, 39, 42, 99, 140, 155, 209, 245, 12, 64, 98, 127, 178, 210, 244, 37, 69, 107, 155, 187, 228, 137, 11, 132, 175, 30, 150, 237, 63, 179, 25,
+    104, 214, 66, 149, 252, 106, 197, 39, 149, 246, 85, 195, 56, 104, 148, 166, 148, 186, 224, 234, 241, 21, 52, 59, 80, 114, 139, 150, 178, 211, 231, 249,
+    25, 57, 134, 2, 104, 140, 2, 93, 155, 10, 94, 171, 23, 103, 188, 38, 116, 208, 55, 134, 231, 75, 158, 192, 119, 39, 133, 46, 221, 98, 242, 158,
+    53, 190, 101, 4, 142, 50, 212, 98, 3, 169, 60, 8, 6, 153, 141, 121, 35, 21, 210, 176, 148, 81, 60, 3, 223, 191, 136, 111, 60, 27, 109, 209,
+    52, 146, 208, 9, 101, 196, 23, 86, 167, 3, 92, 167, 243, 78, 170, 254, 199, 134, 66, 223, 94, 23, 205, 97, 253, 179, 98, 247, 161, 86, 254, 156,
+    78, 86, 162, 237, 33, 42, 111, 181, 225, 6, 73, 138, 180, 231, 43, 106, 152, 219, 174, 126, 64, 206, 150, 99, 33, 199, 140, 87, 19, 198, 141, 88,
+    95, 182, 10, 62, 87, 169, 248, 35, 91, 170, 243, 33, 104, 183, 219, 173, 125, 54, 198, 146, 95, 16, 189, 136, 80, 2, 191, 103, 198, 35, 112, 139,
+    225, 60, 134, 186, 15, 105, 179, 228, 192, 155, 83, 244, 205, 163, 83, 20, 236, 189, 117, 74, 140, 205, 244, 246, 53, 115, 146, 180, 243, 47, 207, 151,
+    94, 18, 151, 89, 31, 207, 114, 52, 74, 140, 207, 13, 38, 71, 136, 202, 255, 38, 195, 128, 61, 241, 108, 27, 217, 145, 44, 180, 98, 18, 192, 103,
+    241, 140, 60, 241, 140, 152, 32, 52, 189, 216, 95, 133, 169, 213, 123, 175, 85, 145, 54, 127, 183, 241, 165, 232, 157, 232, 156, 187, 249, 177, 249, 178,
+    4, 189, 179, 235, 156, 223, 145, 223, 209, 39, 246, 88, 40, 151, 199, 21, 218, 53, 253, 103, 149, 177, 69, 111, 6, 161, 204, 109, 167, 76, 151, 34,
+    81, 222, 39, 134, 255, 35, 155, 116, 223, 237, 94, 153, 53, 217, 134, 214, 175, 146, 127, 242, 233, 233, 250, 250, 4, 236, 224, 224, 40, 89, 152, 22,
+    54, 104, 12, 226, 202, 146, 74, 52, 25, 216, 171, 143, 104, 43, 7, 230, 181, 130, 96, 58, 4, 218, 183, 138, 88, 50, 11, 218, 173, 136, 93, 44,
+    4, 221, 174, 128, 90, 48, 0, 214, 176, 130, 84, 43, 3, 212, 169, 129, 85, 39, 254, 214, 167, 124, 83, 12, 230, 123, 89, 61, 227, 198, 137, 78,
+    42, 224, 184, 128, 69, 27, 216, 171, 117, 58, 13, 205, 158, 104, 46, 0, 194, 145, 91, 34, 243, 182, 132, 79, 22, 229, 170, 120, 66, 9, 216, 158,
+    107, 54, 253, 204, 146, 95, 41, 241, 191, 133, 82, 29, 228, 179, 121, 69, 16, 216, 166, 13, 237, 198, 111, 95, 47, 242, 218, 163, 115, 85, 27, 241,
+    206, 148, 110, 70, 14, 234, 189, 137, 101, 53, 5, 223, 172, 128, 89, 37, 252, 209, 158, 119, 74, 24, 241, 194, 147, 107, 58, 15, 229, 179, 14, 243,
+    227, 142, 122, 106, 52, 13, 249, 207, 162, 138, 101, 54, 27, 249, 203, 173, 141, 95, 63, 32, 244, 209, 178, 136, 99, 69, 28, 246, 215, 177, 137, 105,
+    68, 28, 251, 215, 175, 142, 107, 66, 32, 254, 214, 179, 146, 106, 70, 14, 250, 243, 206, 151, 141, 127, 82, 50, 35, 10, 224, 201, 181, 147, 113, 92,
+    67, 31, 3, 238, 207, 174, 150, 125, 91, 62, 39, 10, 233, 208, 183, 151, 121, 97, 69, 37, 10, 241, 210, 180, 155, 128, 96, 68, 43, 13, 239, 213,
+    187, 155, 127, 102, 73, 42, 16, 247, 215, 186, 161, 132, 102, 75, 50, 19, 246, 220, 192, 162, 134, 108, 79, 50, 23, 251, 224, 194, 167, 139, 109, 82,
+    55, 25, 254, 227, 15, 0, 255, 248, 200, 175, 169, 159, 129, 100, 87, 76, 50, 21, 6, 248, 225, 198, 180, 166, 144, 117, 98, 83, 63, 37, 17, 1,
+    237, 212, 191, 174, 155, 131, 109, 92, 73, 50, 28, 10, 248, 225, 203, 185, 166, 143, 122, 103, 84, 62, 40, 21, 3, 237, 215, 196, 179, 156, 134, 114,
+    96, 75, 53, 35, 15, 250, 229, 208, 190, 169, 147, 127, 109, 89, 67, 46, 28, 8, 242, 221, 202, 183, 161, 141, 121, 102, 81, 60, 41, 21, 0, 235,
+    215, 197, 175, 155, 16, 5, 255, 176, 170, 162, 109, 87, 76, 34, 6, 248, 211, 180, 164, 131, 98, 80, 49, 16, 252, 223, 190, 169, 141, 108, 86, 59,
+    26, 3, 233, 200, 176, 151, 118, 93, 68, 36, 11, 242, 210, 184, 159, 128, 101, 77, 46, 19, 251, 220, 193, 168, 138, 110, 86, 57, 31, 17, 11, 15,
+    231, 196, 196, 187, 144, 130, 124, 98, 69, 59, 44, 12, 251, 239, 215, 190, 177, 159, 132, 114, 100, 76, 53, 38, 19, 250, 232, 217, 193, 171, 156, 136,
+    112, 95, 78, 55, 34, 18, 254, 230, 213, 196, 173, 153, 135, 115, 93, 76, 58, 35, 16, 255, 234, 212, 195, 176, 154, 135, 117, 96, 77, 58, 38, 17,
+    254, 236, 215, 195, 177, 158, 136, 118, 99, 78, 58, 41, 21, 255, 237, 219, 18, 15, 204, 184, 184, 119, 110, 87, 39, 29, 241, 216, 197, 151, 135, 100,
+    68, 48, 7, 242, 212, 177, 156, 119, 93, 66, 30, 8, 230, 201, 176, 140, 117, 85, 54, 30, 251, 225, 196, 163, 139, 105, 78, 50, 17, 248, 216, 188,
+    160, 127, 102, 71, 41, 15, 237, 211, 19, 21, 18, 205, 211, 200, 152, 150, 133, 94, 88, 67, 35, 26, 2, 230, 220, 193, 169, 157, 129, 107, 94, 66,
+    45, 30, 3, 240, 223, 196, 178, 160, 133, 116, 97, 71, 54, 34, 8, 248, 20, 27, 39, 243, 235, 244, 228, 198, 199, 193, 163, 156, 153, 129, 115, 111,
+    94, 75, 70, 58, 36, 28, 19, 255, 244, 236, 219, 203, 196, 182, 164, 156, 144, 126, 116, 106, 88, 75, 67, 51, 36, 27, 14, 254, 244, 232, 215, 204,
+    194, 178, 165, 155, 140, 126, 116, 103, 85, 77, 66, 50, 38, 28, 21, 33, 51, 51, 10, 17, 28, 19, 254, 1, 5, 248, 235, 238, 238, 224, 216, 218,
+    214, 201, 196, 197, 190, 178, 176, 175, 166, 157, 155, 152, 143, 136, 134, 130, 120, 115, 114, 107, 99, 95, 92, 85, 77, 74, 71, 62, 56, 54, 49, 41,
+    36, 34, 27, 20, 16, 13, 5, 255, 251, 247, 240, 234, 231, 224, 219, 215, 211, 205, 198, 194, 190, 184, 178, 174, 191, 114, 48, 235, 149, 38, 211, 137,
+    59, 223, 126, 44, 222, 139, 46, 211, 129, 49, 218, 126, 39, 213, 130, 42, 207, 123, 41, 212, 122, 34, 206, 123, 37, 203, 117, 34, 206, 118, 29, 201,
+    117, 32, 199, 111, 29, 200, 114, 25, 196, 113, 28, 196, 109, 24, 197, 110, 23, 192, 108, 24, 180, 95, 15, 111, 20, 193, 74, 209, 120, 15, 145, 49,
+    206, 82, 236, 138, 20, 167, 70, 213, 100, 1, 150, 34, 189, 85, 225, 121, 19, 161, 54, 207, 97, 243, 141, 33, 177, 75, 191, 122, 59, 224, 98, 27,
+    211, 109, 7, 187, 107, 2, 167, 89, 0, 154, 69, 244, 150, 53, 226, 141, 44, 209, 126, 38, 197, 110, 26, 189, 96, 11, 180, 86, 251, 167, 77, 239,
+    152, 66, 230, 138, 52, 221, 128, 38, 209, 119, 26, 195, 109, 17, 182, 95, 7, 171, 82, 251, 162, 70, 238, 152, 61, 226, 202, 147, 98, 42, 199, 115,
+    58, 255, 177, 88, 21, 215, 144, 58, 242, 178, 109, 27, 208, 141, 73, 251, 174, 106, 38, 219, 141, 70, 3, 185, 108, 36, 224, 152, 75, 2, 189, 119,
+    43, 224, 155, 85, 11, 191, 121, 52, 234, 159, 87, 18, 201, 126, 53, 241, 168, 94, 21, 208, 137, 228, 201, 171, 58, 27, 248, 160, 112, 74, 254, 199,
+    158, 90, 30, 242, 179, 117, 72, 11, 204, 157, 99, 36, 243, 186, 123, 74, 18, 211, 161, 105, 43, 247, 193, 130, 79, 25, 220, 166, 112, 51, 254, 200,
+    139, 85, 32, 227, 173, 120, 60, 5, 208, 148, 93, 238, 223, 210, 144, 90, 72, 43, 230, 196, 171, 122, 70, 41, 6, 207, 169, 138, 91, 44, 11, 229,
+    179, 141, 107, 61, 17, 238, 199, 151, 114, 78, 33, 246, 210, 170, 124, 87, 49, 5, 219, 183, 142, 98, 60, 22, 234, 193, 157, 115, 72, 34, 251, 207,
+    167, 130, 89, 46, 8, 226, 182, 142, 105, 218, 186, 157, 115, 19, 227, 189, 143, 67, 11, 224, 175, 107, 49, 4, 209, 144, 87, 40, 244, 181, 125, 76,
+    24, 218, 162, 113, 60, 255, 200, 150, 96, 37, 238, 188, 134, 75, 20, 225, 171, 113, 58, 6, 228, 209, 192, 171, 129, 59, 25, 255, 225, 176, 125, 91,
+    60, 23, 230, 187, 153, 119, 78, 31, 248, 214, 178, 133, 90, 54, 19, 236, 191, 151, 116, 80, 37, 251, 213, 177, 139, 96, 55, 19, 239, 199, 156, 118,
+    81, 44, 2, 217, 180, 144, 104, 63, 23, 243, 206, 165, 124, 86, 49, 10, 225, 186, 149, 218, 189, 159, 68, 3, 223, 173, 86, 38, 249, 179, 113, 67,
+    11, 194, 142, 91, 23, 219, 169, 109, 43, 246, 192, 126, 68, 16, 211, 148, 95, 38, 231, 173, 120, 58, 253, 200, 142, 79, 24, 229, 214, 198, 168, 84,
+    51, 27, 247, 184, 143, 114, 76, 19, 234, 202, 162, 109, 69, 35, 250, 199, 159, 124, 82, 34, 250, 214, 171, 124, 85, 48, 3, 215, 177, 139, 95, 50,
+    12, 230, 186, 142, 103, 65, 21, 234, 195, 156, 112, 69, 31, 247, 203, 162, 123, 83, 39, 254, 216, 175, 240, 237, 234, 226, 196, 140, 121, 109, 91, 54,
+    18, 254, 237, 212, 176, 148, 128, 108, 78, 45, 22, 2, 234, 202, 174, 152, 131, 104, 73, 48, 27, 2, 230, 202, 179, 157, 131, 102, 76, 54, 30, 3,
+    9, 31, 49, 251, 244, 0, 248, 211, 215, 215, 185, 176, 178, 160, 141, 141, 132, 110, 105, 101, 81, 70, 67, 53, 37, 33, 24, 6, 255, 249, 233, 221,
+    218, 204, 190, 185, 175, 160, 152, 145, 131, 121, 114, 102, 89, 83, 96, 209, 63, 161, 204, 36, 137, 230, 40, 119, 214, 50, 123, 201, 38, 128, 204, 27,
+    118, 208, 29, 109, 199, 32, 111, 192, 25, 113, 194, 18, 107, 196, 21, 102, 190, 21, 103, 185, 16, 103, 63, 143, 211, 194, 6, 67, 73, 128, 185, 203,
+    251, 50, 75, 118, 171, 200, 243, 38, 70, 111, 162, 196, 236, 30, 66, 106, 155, 192, 232, 24, 62, 101, 150, 188, 228, 20, 58, 98, 146, 185, 225, 16,
+    56, 95, 142, 183, 222, 13, 94, 206, 55, 99, 170, 13, 99, 147, 235, 70, 134, 205, 39, 117, 181, 9, 94, 162, 237, 68, 143, 213, 41, 122, 192, 15,
+    98, 172, 246, 74, 153, 224, 49, 131, 204, 24, 108, 185, 2, 84, 165, 238, 60, 142, 218, 37, 118, 123, 9, 146, 12, 79, 199, 71, 188, 20, 133, 1,
+    114, 210, 67, 188, 43, 144, 1, 120, 231, 77, 191, 53, 163, 12, 126, 243, 96, 203, 61, 177, 30, 138, 253, 112, 221, 73, 189, 168, 97, 3, 96, 13,
+    162, 21, 187, 71, 199, 105, 240, 121, 23, 156, 43, 198, 74, 220, 116, 249, 141, 35, 168, 63, 209, 89, 241, 128, 11, 162, 48, 189, 84, 223, 110, 195,
+    151, 97, 217, 153, 95, 251, 161, 98, 15, 173, 105, 29, 187, 114, 41, 203, 125, 53, 219, 137, 65, 235, 150, 77, 251, 164, 90, 11, 179, 103, 26, 195,
+    116, 41, 211, 131, 55, 228, 145, 69, 244, 159, 162, 85, 3, 144, 255, 164, 71, 200, 81, 242, 139, 12, 160, 62, 207, 86, 239, 138, 21, 164, 62, 212,
+    95, 243, 141, 30, 171, 67, 218, 104, 250, 146, 38, 180, 74, 225, 114, 2, 153, 47, 191, 82, 206, 171, 77, 238, 191, 83, 10, 209, 100, 36, 222, 123,
+    61, 233, 148, 84, 248, 174, 104, 13, 200, 122, 37, 225, 140, 62, 247, 160, 88, 11, 184, 113, 31, 209, 138, 53, 235, 163, 86, 249, 75, 241, 141, 243,
+    143, 39, 153, 48, 197, 61, 210, 101, 226, 116, 6, 134, 24, 169, 42, 188, 76, 207, 96, 240, 115, 5, 148, 24, 169, 56, 189, 79, 221, 99, 244, 192,
+    144, 88, 219, 137, 76, 252, 142, 72, 1, 156, 73, 3, 171, 79, 5, 183, 89, 10, 192, 101, 17, 199, 115, 26, 205, 126, 37, 213, 136, 50, 221, 145,
+    63, 231, 153, 74, 219, 199, 172, 129, 33, 249, 214, 165, 91, 45, 6, 210, 144, 99, 57, 2, 198, 153, 109, 54, 253, 208, 163, 107, 53, 8, 216, 160,
+    109, 64, 14, 215, 166, 119, 70, 15, 222, 5, 25, 20, 204, 212, 194, 145, 146, 120, 85, 82, 51, 25, 18, 241, 221, 212, 178, 162, 149, 117, 102, 86,
+    56, 43, 23, 252, 239, 218, 193, 172, 106, 37, 221, 144, 50, 195, 108, 30, 207, 122, 26, 187, 103, 23, 197, 108, 14, 182, 100, 19, 188, 97, 7, 180,
+    97, 13, 181, 90, 4, 178, 95, 9, 174, 87, 3, 97, 211, 64, 150, 190, 33, 133, 209, 18, 113, 207, 24, 100, 194, 27, 100, 183, 20, 105, 179, 10,
+    102, 183, 5, 94, 184, 7, 89, 178, 10, 88, 172, 179, 119, 35, 137, 66, 226, 95, 17, 169, 52, 225, 118, 9, 179, 69, 222, 134, 23, 180, 90, 234,
+    138, 45, 190, 96, 0, 148, 54, 242, 245, 238, 148, 131, 120, 69, 26, 11, 233, 182, 163, 135, 86, 61, 37, 247, 217, 194, 154, 119, 96, 60, 22, 254,
+    221, 183, 156, 47, 110, 167, 192, 188, 238, 29, 44, 66, 112, 151, 166, 200, 244, 18, 40, 79, 119, 144, 173, 213, 249, 18, 52, 91, 123, 149, 187, 105,
+    226, 86, 194, 1, 85, 194, 45, 131, 210, 56, 161, 255, 81, 178, 26, 123, 209, 47, 149, 248, 81, 173, 19, 118, 210, 45, 62, 139, 196, 178, 244, 35,
+    39, 98, 140, 157, 212, 250, 19, 72, 106, 137, 188, 221, 0, 50, 82, 119, 167, 120, 254, 123, 168, 24, 146, 235, 63, 180, 28, 108, 219, 73, 157, 6,
+    117, 208, 51, 162, 3, 98, 207, 39, 92, 139, 159, 143, 183, 223, 234, 243, 24, 57, 66, 88, 124, 150, 162, 190, 223, 244, 5, 37, 67, 117, 246, 95,
+    134, 254, 90, 154, 12, 97, 175, 29, 110, 198, 48, 127, 221, 68, 147, 244, 87, 168, 175, 108, 31, 127, 42, 219, 98, 244, 162, 58, 197, 110, 14, 153,
+    62, 225, 111, 15, 180, 70, 248, 250, 145, 136, 118, 34, 22, 213, 181, 154, 90, 70, 14, 235, 204, 149, 124, 71, 37, 93, 198, 45, 141, 205, 8, 103,
+    199, 28, 93, 176, 14, 104, 179, 0, 90, 181, 8, 184, 124, 59, 218, 92, 23, 208, 101, 4, 188, 108, 2, 173, 98, 11, 167, 87, 71, 153, 231, 29,
+    41, 112, 185, 231, 14, 83, 149, 192, 244, 56, 117, 161, 205, 164, 120, 60, 206, 151, 103, 39, 208, 151, 99, 32, 210, 153, 98, 81, 173, 5, 59, 87,
+    172, 254, 43, 101, 182, 255, 46, 116, 194, 205, 165, 120, 51, 199, 150, 101, 24, 200, 148, 93, 14, 202, 90, 190, 31, 111, 141, 230, 67, 144, 198, 27,
+    117, 191, 215, 185, 151, 82, 247, 211, 171, 94, 32, 249, 201, 126, 62, 133, 202, 244, 250, 59, 124, 158, 193, 255, 57, 195, 144, 91, 19, 156, 97, 41,
+    219, 126, 64, 62, 134, 205, 15, 44, 80, 147, 215, 11, 47, 184, 122, 59, 244, 115, 37, 229, 158, 56, 170, 93, 17, 196, 110, 252, 153, 73, 250, 130,
+    147, 32, 56, 197, 227, 108, 144, 160, 208, 123, 180, 95, 157, 67, 136, 174, 237, 166, 238, 167, 244, 168, 178, 246, 179, 0, 189, 16, 199, 171, 233, 159,
+    231, 157, 235, 201, 37, 250, 97, 52, 163, 191, 20, 223, 63, 9, 113, 141, 177, 75, 122, 18, 155, 205, 116, 178, 88, 144, 36, 89, 234, 49, 129, 1,
+    44, 168, 110, 226, 247, 106, 149, 58, 228, 145, 210, 181, 158, 137, 239, 239, 245, 247, 1, 17, 234, 232, 236, 39, 98, 163, 21, 65, 113, 230, 192, 166,
+    108, 33, 9, 237, 172, 126, 98, 59, 254, 220, 186, 136, 83, 52, 15, 218, 176, 142, 231, 196, 86, 49, 20, 184, 154, 93, 34, 253, 179, 139, 84, 24,
+    240, 172, 127, 77, 15, 233, 202, 160, 71, 53, 4, 198, 174, 119, 70, 41, 238, 196, 162, 105, 67, 29, 229, 192, 234, 209, 189, 102, 79, 63, 8, 224,
+    204, 162, 117, 94, 58, 10, 241, 207, 161, 132, 99, 54, 24, 235, 215, 204, 165, 109, 97, 82, 37, 5, 246, 221, 180, 157, 138, 105, 71, 51, 27, 248,
+    219, 199, 236, 220, 216, 206, 157, 131, 124, 114, 85, 55, 43, 30, 7, 235, 220, 207, 185, 158, 141, 128, 107, 81, 63, 48, 237, 225, 215, 134, 126, 118,
+    65, 43, 31, 246, 218, 204, 168, 137, 122, 89, 58, 40, 11, 230, 238, 231, 231, 189, 152, 151, 142, 99, 85, 79, 54, 26, 17, 2, 228, 211, 200, 176,
+    152, 141, 124, 99, 77, 239, 234, 163, 141, 140, 74, 65, 42, 251, 241, 197, 174, 157, 110, 95, 62, 30, 11, 240, 240, 233, 162, 166, 156, 107, 105, 89,
+    51, 45, 25, 250, 242, 221, 192, 183, 241, 245, 254, 199, 191, 199, 183, 153, 154, 150, 120, 115, 113, 89, 79, 74, 58, 40, 35, 242, 251, 10, 7, 221,
+    228, 239, 231, 210, 214, 220, 207, 196, 199, 199, 188, 181, 183, 181, 170, 164, 169, 161, 79, 9, 193, 105, 249, 165, 91, 14, 179, 82, 0, 178, 96, 4,
+    170, 88, 10, 180, 87, 3, 177, 95, 150, 60, 231, 68, 231, 147, 28, 163, 75, 227, 100, 6, 163, 40, 194, 98, 236, 129, 161, 86, 18, 181, 53, 238,
+    166, 64, 218, 143, 63, 215, 125, 47, 217, 117, 30, 205, 112, 17, 191, 172, 110, 57, 254, 154, 70, 12, 209, 133, 44, 234, 173, 102, 18, 203, 140, 72,
+    247, 173, 106, 39, 198, 164, 130, 14, 237, 203, 114, 68, 30, 210, 156, 117, 48, 246, 203, 141, 80, 35, 207, 185, 168, 99, 45, 26, 253, 185, 152, 128,
+    80, 29, 1, 223, 168, 132, 102, 56, 11, 234, 187, 147, 114, 71, 230, 181, 144, 98, 24, 223, 183, 134, 67, 11, 222, 174, 109, 53, 8, 197, 170, 149,
+    126, 83, 14, 237, 211, 181, 134, 85, 52, 22, 241, 194, 152, 119, 87, 46, 0, 219, 186, 151, 186, 149, 115, 23, 213, 178, 129, 43, 251, 208, 138, 75,
+    30, 231, 160, 108, 59, 250, 189, 197, 173, 154, 123, 39, 6, 239, 204, 142, 103, 75, 38, 238, 199, 169, 130, 79, 39, 7, 223, 173, 133, 207, 196, 190,
+    181, 151, 96, 78, 66, 50, 15, 235, 217, 202, 179, 143, 116, 99, 80, 50, 20, 254, 231, 245, 4, 205, 199, 212, 205, 169, 174, 177, 149, 141, 144, 127,
+    110, 109, 104, 81, 80, 60, 165, 17, 114, 159, 247, 94, 189, 0, 80, 178, 15, 91, 170, 9, 99, 179, 1, 92, 26, 99, 165, 148, 217, 23, 31, 87,
+    146, 165, 216, 16, 43, 88, 142, 172, 217, 15, 57, 162, 9, 53, 125, 226, 57, 109, 196, 34, 100, 172, 8, 89, 154, 240, 71, 139, 217, 48, 85, 220,
+    100, 222, 35, 156, 31, 149, 239, 98, 224, 84, 181, 39, 161, 20, 121, 236, 100, 129, 52, 213, 50, 225, 120, 237, 149, 35, 166, 73, 210, 92, 252, 133,
+    19, 179, 155, 105, 51, 172, 109, 53, 212, 124, 63, 238, 143, 77, 2, 162, 91, 20, 181, 108, 35, 122, 40, 213, 99, 212, 123, 32, 165, 48, 211, 110,
+    242, 136, 39, 185, 66, 222, 121, 6, 151, 49, 165, 125, 31, 193, 149, 43, 229, 174, 67, 6, 194, 97, 37, 212, 128, 65, 231, 158, 122, 40, 204, 31,
+    199, 102, 207, 110, 8, 125, 21, 173, 39, 190, 83, 209, 101, 150, 98, 43, 176, 96, 38, 217, 110, 42, 230, 130, 50, 238, 152, 61, 245, 171, 75, 0,
+    177, 152, 127, 86, 249, 212, 181, 134, 63, 20, 239, 189, 124, 81, 42, 245, 186, 142, 100, 218, 235, 231, 162, 173, 158, 112, 115, 92, 60, 60, 31, 8,
+    2, 227, 207, 137, 64, 251, 180, 105, 13, 161, 76, 0, 181, 95, 2, 166, 83, 4, 180, 92, 254, 167, 87, 9, 61, 169, 22, 109, 152, 253, 100, 178,
+    246, 87, 184, 0, 78, 175, 10, 83, 169, 7, 142, 76, 249, 98, 28, 191, 63, 243, 142, 27, 201, 94, 246, 160, 52, 207, 205, 203, 196, 109, 94, 87,
+    38, 254, 241, 209, 161, 143, 117, 71, 46, 23, 9, 67, 126, 154, 152, 205, 255, 16, 41, 89, 132, 147, 183, 228, 4, 25, 70, 66, 183, 45, 156, 222,
+    53, 165, 18, 108, 188, 37, 143, 239, 67, 165, 14, 23, 97, 155, 140, 210, 4, 11, 73, 117, 137, 194, 234, 4, 59, 80, 211, 83, 131, 247, 117, 209,
+    39, 159, 9, 92, 204, 58, 144, 250, 254, 50, 100, 124, 111, 155, 198, 212, 223, 7, 42, 51, 77, 112, 140, 76, 204, 56, 99, 223, 63, 130, 246, 78,
+    159, 14, 97, 186, 39, 134, 66, 249, 93, 12, 192, 75, 224, 144, 44, 184, 99, 3, 145, 54, 206, 209, 108, 103, 89, 9, 0, 194, 164, 140, 77, 57,
+    3, 225, 56, 160, 9, 110, 178, 240, 81, 180, 11, 78, 161, 1, 93, 171, 247, 146, 85, 24, 187, 65, 255, 187, 83, 245, 173, 97, 249, 165, 95, 33,
+    115, 196, 255, 15, 89, 165, 214, 255, 70, 140, 184, 238, 48, 166, 127, 87, 32, 180, 130, 85, 24, 195, 140, 90, 42, 136, 228, 31, 63, 151, 236, 27,
+    88, 171, 247, 166, 128, 89, 25, 176, 131, 85, 11, 189, 138, 85, 51, 153, 0, 85, 120, 212, 52, 131, 186, 20, 113, 176, 149, 121, 57, 226, 194, 157,
+    82, 23, 241, 199, 22, 98, 173, 221, 231, 43, 111, 146, 187, 247, 156, 110, 63, 252, 138, 82, 30, 210, 119, 56, 23, 101, 178, 250, 27, 67, 137, 207,
+    3, 40, 145, 89, 34, 223, 99, 25, 219, 153, 45, 131, 61, 248, 177, 95, 239, 145, 65, 247, 102, 119, 6, 33, 175, 208, 92, 131, 132, 180, 98, 156,
+    73, 138, 51, 127, 146, 209, 141, 215, 146, 226, 154, 149, 218, 154, 233, 169, 0, 142, 205, 135, 209, 138, 220, 172, 10, 226, 76, 35, 150, 162, 249, 200,
+    43, 249, 104, 112, 151, 52, 103, 3, 126, 179, 93, 160, 74, 115, 11, 67, 217, 38, 100, 233, 23, 153, 82, 202, 227, 91, 118, 40, 218, 139, 180, 164,
+    149, 134, 210, 224, 237, 219, 242, 10, 207, 219, 229, 13, 86, 159, 253, 53, 110, 232, 196, 174, 121, 55, 43, 26, 226, 187, 162, 126, 66, 31, 254, 205,
+    154, 120, 81, 28, 241, 206, 160, 110, 72, 33, 240, 195, 158, 115, 65, 25, 242, 195, 149, 111, 69, 21, 235, 197, 151, 105, 63, 23, 233, 189, 150, 106,
+    59, 19, 235, 188, 145, 104, 233, 200, 95, 64, 45, 221, 203, 150, 97, 63, 247, 207, 152, 93, 51, 239, 194, 140, 81, 36, 228, 181, 126, 68, 21, 216,
+    167, 113, 55, 8, 203, 153, 100, 42, 250, 191, 141, 87, 30, 237, 178, 128, 74, 17, 224, 166, 115, 62, 5, 211, 154, 102, 50, 249, 200, 142, 89, 37,
+    237, 187, 130, 78, 234, 207, 170, 88, 82, 46, 251, 234, 183, 137, 108, 50, 9, 230, 172, 133, 93, 37, 0, 212, 160, 123, 74, 27, 245, 194, 149, 110,
+    58, 16, 230, 179, 139, 94, 45, 5, 215, 168, 128, 79, 36, 250, 199, 236, 214, 199, 121, 112, 109, 64, 31, 14, 229, 185, 162, 125, 78, 51, 17, 226,
+    196, 163, 118, 85, 53, 10, 230, 200, 157, 120, 89, 49, 10, 235, 197, 158, 126, 88, 48, 16, 236, 196, 162, 128, 87, 53, 18, 235, 200, 167, 127, 91,
+    57, 237, 220, 216, 187, 146, 148, 142, 101, 72, 59, 33, 247, 224, 205, 170, 136, 115, 90, 53, 25, 3, 229, 195, 171, 146, 112, 83, 60, 31, 254, 228,
+    203, 171, 142, 118, 89, 57, 31, 6, 231, 201, 176, 148, 117, 89, 64, 34, 4, 234, 208, 176, 149, 123, 94, 63, 37, 12, 236, 207, 182, 153, 123, 97,
+    72, 40, 11, 241, 214, 183, 156, 129, 100, 71, 45, 17, 245, 216, 189, 160, 131, 104, 77, 46, 19, 249, 220, 191, 164, 136, 107, 79, 52, 24, 249, 223,
+    197, 238, 227, 229, 232, 199, 185, 186, 180, 152, 123, 111, 100, 74, 45, 29, 15, 248, 220, 202, 187, 166, 139, 120, 104, 83, 58, 38, 21, 1, 233, 212,
+    195, 176, 151, 130, 113, 94, 70, 49, 31, 13, 246, 224, 205, 187, 164, 142, 124, 105, 84, 62, 43, 24, 2, 237, 217, 200, 178, 156, 136, 118, 97, 75,
+    56, 36, 16, 250, 229, 211, 191, 169, 149, 130, 110, 88, 67, 49, 29, 7, 242, 224, 204, 182, 162, 143, 123, 102, 81, 62, 42, 21, 0, 236, 217, 196,
+    175, 240, 232, 230, 163, 172, 175, 127, 109, 99, 58, 29, 15, 234, 203, 186, 153, 120, 102, 71, 37, 18, 245, 211, 190, 162, 129, 107, 80, 46, 24, 253,
+    221, 197, 172, 139, 114, 89, 57, 32, 7, 231, 205, 180, 149, 123, 98, 67, 40, 16, 241, 214, 190, 159, 132, 107, 78, 53, 25, 252, 222, 199, 171, 141,
+    241, 238, 248, 222, 202, 212, 208, 167, 154, 147, 122, 92, 82, 67, 35, 17, 5, 237, 211, 198, 180, 153, 135, 121, 96, 74, 59, 40, 15, 253, 237, 214,
+    192, 177, 157, 133, 116, 99, 76, 55, 39, 19, 251, 234, 217, 194, 174, 156, 137, 115, 97, 79, 56, 37, 20, 255, 234, 216, 198, 175, 156, 139, 118, 98,
+    80, 60, 39, 20, 2, 237, 215, 199, 178, 157, 139, 120, 99, 79, 62, 42, 21, 2, 240, 218, 199, 181, 161, 140, 121, 102, 82, 62, 44, 23, 2, 240,
+    242, 243, 183, 179, 193, 137, 131, 110, 63, 53, 9, 239, 220, 174, 157, 122, 90, 70, 29, 7, 233, 198, 177, 140, 114, 87, 51, 29, 251, 222, 197, 161,
+    137, 106, 75, 51, 15, 246, 217, 184, 160, 126, 99, 71, 39, 13, 237, 209, 182, 149, 123, 92, 62, 37, 3, 233, 201, 172, 146, 114, 87, 58, 26, 3,
+    224, 198, 243, 249, 255, 204, 223, 220, 175, 174, 156, 118, 112, 90, 57, 48, 24, 252, 241, 215, 190, 178, 150, 128, 114, 86, 66, 51, 23, 4, 244, 216,
+    199, 181, 154, 137, 117, 92, 75, 54, 29, 13, 246, 224, 207, 245, 0, 24, 246, 251, 9, 251, 221, 223, 216, 186, 179, 175, 151, 137, 133, 115, 96, 91,
+    79, 57, 49, 40, 20, 8, 1, 239, 224, 217, 202, 185, 177, 165, 147, 137, 127, 109, 97, 88, 72, 58, 48, 35, 19, 9, 253, 237, 226, 215, 200, 186,
+    177, 162, 148, 138, 125, 107, 98, 87, 71, 60, 49, 34, 18, 10, 253, 237, 228, 215, 200, 188, 177, 162, 150, 139, 246, 6, 39, 58, 28, 39, 52, 43,
+    21, 24, 28, 15, 1, 4, 3, 245, 237, 238, 235, 221, 217, 217, 210, 199, 196, 195, 187, 178, 176, 173, 164, 157, 155, 151, 141, 136, 135, 128, 120, 116,
+    114, 106, 99, 96, 92, 84, 78, 76, 71, 63, 58, 55, 49, 41, 37, 34, 26, 20, 17, 13, 6, 255, 252, 245, 240, 235, 232, 226, 219, 215, 211, 204,
+    198, 194, 189, 183, 177, 174, 169, 161, 156, 153, 147, 141, 136, 132, 126, 119, 116, 111, 105, 99, 96, 90, 83, 78, 165, 90, 36, 240, 165, 59, 233, 160,
+    82, 246, 149, 66, 244, 160, 67, 232, 150, 70, 239, 146, 59, 234, 151, 62, 228, 144, 62, 233, 143, 55, 228, 145, 58, 224, 138, 56, 228, 139, 51, 223,
+    139, 53, 221, 133, 51, 222, 136, 47, 218, 134, 50, 218, 131, 46, 218, 132, 44, 214, 130, 46, 215, 127, 41, 214, 154, 72, 5, 119, 38, 214, 97, 232,
+    143, 38, 167, 71, 228, 103, 1, 159, 41, 188, 91, 234, 121, 22, 171, 55, 210, 106, 246, 143, 40, 183, 75, 229, 119, 9, 162, 55, 199, 96, 246, 134,
+    30, 181, 69, 219, 165, 99, 52, 235, 118, 50, 234, 132, 30, 210, 129, 23, 188, 110, 21, 175, 90, 9, 170, 74, 247, 162, 65, 230, 148, 59, 218, 131,
+    47, 211, 117, 33, 202, 107, 17, 188, 99, 5, 174, 88, 252, 160, 74, 243, 150, 60, 231, 141, 48, 216, 130, 38, 203, 116, 29, 192, 103, 17, 183, 91,
+    3, 173, 81, 247, 176, 126, 95, 56, 219, 138, 81, 22, 200, 110, 43, 237, 165, 79, 7, 199, 129, 48, 229, 162, 94, 16, 195, 127, 59, 240, 162, 92,
+    24, 207, 130, 57, 246, 174, 97, 24, 211, 140, 65, 246, 177, 107, 33, 213, 143, 74, 0, 180, 109, 40, 223, 147, 75, 6, 190, 115, 42, 228, 157, 82,
+    8, 194, 124, 50, 202, 182, 172, 74, 48, 15, 183, 135, 96, 20, 221, 179, 111, 51, 7, 199, 138, 92, 32, 225, 178, 120, 57, 9, 208, 145, 96, 39,
+    232, 182, 127, 65, 13, 215, 152, 101, 47, 242, 188, 134, 73, 19, 222, 161, 107, 54, 249, 194, 142, 82, 26, 229, 169, 113, 61, 2, 201, 149, 90, 33,
+    237, 178, 121, 69, 212, 205, 215, 162, 112, 95, 66, 252, 218, 192, 144, 91, 62, 27, 228, 190, 159, 112, 65, 32, 250, 200, 162, 129, 83, 38, 4, 221,
+    173, 135, 100, 55, 12, 232, 192, 146, 109, 71, 27, 241, 205, 164, 119, 82, 44, 255, 215, 178, 136, 93, 55, 16, 228, 188, 150, 109, 66, 28, 245, 201,
+    161, 123, 81, 39, 192, 171, 165, 135, 42, 250, 212, 165, 89, 32, 245, 196, 128, 70, 25, 230, 165, 108, 61, 9, 202, 146, 98, 45, 239, 184, 135, 82,
+    21, 222, 172, 118, 59, 4, 210, 156, 97, 42, 247, 193, 134, 80, 29, 231, 172, 118, 67, 12, 209, 155, 104, 49, 203, 196, 203, 191, 152, 82, 48, 22,
+    246, 198, 146, 112, 81, 44, 251, 207, 174, 141, 99, 52, 13, 236, 199, 155, 112, 76, 41, 1, 213, 173, 138, 102, 59, 17, 235, 199, 161, 118, 77, 41,
+    4, 220, 177, 139, 102, 65, 23, 238, 200, 164, 124, 82, 43, 6, 225, 184, 143, 104, 67, 28, 243, 203, 166, 128, 192, 179, 173, 90, 26, 246, 196, 108,
+    59, 15, 200, 134, 88, 32, 215, 163, 112, 45, 240, 190, 131, 64, 11, 214, 148, 90, 38, 232, 170, 117, 60, 252, 195, 142, 79, 19, 221, 163, 100, 45,
+    245, 183, 124, 70, 12, 204, 149, 204, 207, 214, 191, 107, 74, 49, 13, 205, 164, 135, 96, 40, 255, 223, 183, 130, 90, 56, 15, 221, 181, 146, 104, 56,
+    16, 236, 193, 146, 107, 70, 25, 237, 198, 161, 117, 72, 33, 251, 207, 163, 124, 85, 41, 253, 215, 176, 131, 88, 50, 10, 221, 179, 141, 100, 56, 14,
+    232, 191, 146, 105, 67, 25, 238, 215, 234, 253, 249, 219, 163, 143, 130, 112, 75, 38, 19, 2, 233, 197, 169, 150, 129, 100, 67, 44, 24, 0, 224, 196,
+    174, 153, 125, 95, 70, 49, 23, 251, 223, 200, 178, 152, 122, 97, 75, 50, 23, 251, 227, 204, 179, 149, 125, 101, 78, 50, 24, 241, 32, 68, 18, 11,
+    23, 14, 232, 236, 236, 206, 197, 199, 181, 163, 162, 154, 131, 126, 122, 103, 92, 89, 75, 59, 55, 46, 28, 21, 15, 255, 243, 239, 226, 211, 206, 196,
+    180, 172, 165, 150, 140, 134, 121, 108, 101, 91, 76, 68, 60, 47, 35, 29, 17, 4, 252, 243, 229, 220, 211, 198, 188, 70, 213, 84, 184, 227, 58, 158,
+    252, 61, 140, 235, 71, 144, 222, 59, 149, 225, 49, 140, 229, 51, 131, 221, 54, 133, 214, 47, 135, 215, 40, 128, 217, 41, 122, 211, 42, 124, 205, 36,
+    123, 206, 31, 119, 206, 31, 113, 201, 32, 113, 38, 151, 233, 218, 29, 89, 95, 149, 206, 224, 15, 71, 96, 140, 193, 222, 8, 60, 92, 133, 184, 218,
+    2, 52, 88, 127, 177, 214, 253, 46, 83, 122, 170, 209, 248, 39, 78, 117, 164, 204, 243, 34, 73, 112, 159, 199, 238, 28, 69, 107, 153, 194, 232, 22,
+    63, 103, 147, 189, 228, 17, 59, 97, 142, 184, 70, 217, 78, 122, 192, 35, 120, 168, 255, 91, 155, 226, 60, 139, 202, 31, 116, 183, 3, 90, 165, 235,
+    63, 144, 214, 36, 120, 194, 11, 95, 174, 245, 69, 151, 224, 44, 126, 203, 20, 101, 182, 254, 76, 158, 233, 52, 133, 212, 30, 108, 189, 9, 85, 166,
+    243, 61, 141, 221, 40, 118, 197, 18, 93, 171, 100, 23, 169, 35, 101, 221, 93, 209, 41, 154, 22, 135, 232, 89, 209, 65, 166, 23, 142, 253, 99, 213,
+    75, 185, 33, 148, 8, 117, 224, 82, 197, 50, 157, 16, 131, 239, 91, 206, 64, 173, 26, 140, 254, 106, 216, 75, 187, 38, 151, 8, 147, 114, 26, 118,
+    35, 183, 42, 208, 92, 220, 126, 6, 142, 45, 178, 64, 220, 96, 242, 138, 14, 163, 56, 190, 84, 231, 110, 5, 149, 31, 181, 67, 207, 102, 241, 128,
+    22, 161, 50, 197, 79, 225, 116, 255, 147, 37, 175, 68, 210, 175, 169, 121, 240, 175, 116, 16, 182, 119, 36, 194, 127, 50, 209, 136, 63, 225, 147, 75,
+    241, 159, 86, 1, 171, 98, 16, 185, 110, 30, 199, 122, 45, 213, 134, 58, 228, 147, 71, 243, 160, 83, 1, 173, 96, 16, 186, 109, 31, 201, 122, 43,
+    216, 134, 58, 145, 105, 26, 166, 21, 185, 91, 221, 102, 7, 160, 34, 182, 84, 229, 108, 5, 160, 43, 186, 84, 233, 116, 8, 161, 50, 191, 86, 237,
+    123, 12, 164, 55, 197, 90, 241, 129, 16, 167, 60, 203, 94, 244, 135, 22, 171, 65, 210, 98, 248, 139, 191, 192, 100, 4, 213, 104, 31, 230, 122, 58,
+    244, 145, 83, 255, 170, 106, 14, 196, 126, 34, 221, 143, 57, 245, 159, 82, 10, 179, 106, 29, 201, 130, 48, 224, 153, 67, 248, 172, 88, 16, 192, 111,
+    39, 212, 135, 59, 232, 160, 152, 108, 16, 97, 6, 162, 8, 164, 60, 174, 69, 219, 83, 232, 123, 248, 138, 28, 155, 45, 190, 63, 208, 96, 226, 115,
+    2, 133, 22, 164, 41, 185, 71, 204, 92, 233, 111, 255, 141, 18, 163, 48, 182, 70, 210, 184, 167, 111, 241, 158, 97, 17, 163, 93, 23, 178, 95, 25,
+    193, 101, 27, 205, 110, 32, 212, 122, 37, 218, 134, 44, 223, 144, 54, 229, 152, 65, 236, 158, 76, 243, 164, 85, 253, 171, 92, 7, 178, 99, 216, 221,
+    195, 150, 54, 14, 235, 186, 112, 67, 28, 232, 166, 121, 79, 24, 220, 174, 130, 74, 17, 228, 182, 125, 71, 25, 233, 176, 124, 78, 28, 228, 177, 131,
+    80, 24, 231, 184, 132, 77, 6, 48, 42, 225, 233, 214, 166, 168, 141, 107, 104, 73, 47, 40, 7, 242, 233, 199, 182, 169, 136, 121, 104, 73, 60, 40,
+    12, 254, 232, 206, 193, 168, 145, 130, 104, 83, 68, 41, 169, 126, 58, 242, 165, 70, 216, 129, 51, 229, 144, 48, 209, 125, 45, 219, 128, 34, 202, 119,
+    37, 207, 115, 24, 195, 113, 28, 194, 103, 16, 188, 105, 17, 183, 94, 9, 97, 231, 85, 170, 211, 54, 154, 231, 40, 135, 229, 46, 122, 216, 49, 121,
+    203, 40, 124, 198, 28, 119, 200, 21, 109, 197, 20, 101, 189, 19, 97, 180, 13, 97, 182, 139, 56, 158, 86, 247, 116, 38, 191, 74, 247, 140, 31, 201,
+    90, 243, 154, 42, 199, 107, 251, 155, 60, 205, 110, 13, 159, 65, 221, 114, 20, 172, 248, 10, 3, 169, 152, 141, 91, 48, 33, 255, 204, 184, 157, 107,
+    82, 57, 11, 236, 212, 170, 135, 111, 74, 35, 10, 232, 193, 165, 134, 94, 55, 131, 188, 213, 209, 3, 51, 66, 88, 134, 173, 188, 221, 8, 39, 59,
+    97, 136, 161, 189, 228, 7, 30, 63, 102, 132, 157, 194, 115, 247, 107, 215, 22, 107, 216, 66, 153, 232, 77, 182, 19, 101, 197, 44, 141, 226, 63, 164,
+    6, 93, 184, 29, 127, 217, 51, 75, 160, 216, 198, 9, 57, 61, 120, 162, 179, 234, 15, 39, 91, 125, 155, 205, 237, 14, 63, 93, 130, 177, 207, 245,
+    134, 19, 143, 189, 46, 168, 1, 85, 202, 50, 129, 240, 93, 176, 24, 134, 224, 65, 175, 15, 108, 216, 61, 153, 55, 113, 160, 180, 164, 205, 245, 0,
+    9, 46, 78, 86, 107, 142, 167, 178, 204, 236, 0, 15, 45, 74, 134, 11, 116, 155, 19, 112, 176, 33, 119, 196, 49, 130, 216, 65, 143, 235, 81, 158,
+    254, 96, 175, 194, 128, 51, 148, 64, 241, 120, 10, 183, 79, 217, 129, 31, 169, 76, 238, 123, 25, 188, 77, 11, 15, 166, 157, 140, 56, 44, 235, 202,
+    174, 109, 87, 31, 250, 217, 160, 134, 80, 43, 111, 219, 65, 163, 227, 30, 125, 221, 49, 113, 194, 31, 119, 193, 12, 100, 190, 14, 203, 144, 80, 240,
+    114, 45, 229, 122, 24, 206, 125, 18, 187, 110, 21, 175, 93, 90, 173, 251, 50, 63, 134, 206, 251, 33, 101, 166, 207, 1, 66, 125, 167, 224, 185, 141,
+    82, 228, 173, 125, 60, 227, 168, 114, 45, 221, 162, 105, 101, 193, 26, 81, 109, 193, 18, 62, 118, 198, 13, 57, 125, 201, 225, 185, 142, 73, 221, 171,
+    121, 43, 216, 162, 105, 24, 209, 110, 210, 52, 133, 163, 251, 87, 161, 214, 40, 128, 199, 236, 206, 173, 104, 12, 231, 190, 110, 47, 5, 210, 133, 82,
+    154, 224, 10, 15, 79, 142, 173, 206, 9, 64, 216, 165, 113, 40, 177, 116, 58, 234, 138, 72, 82, 155, 227, 37, 64, 99, 163, 228, 21, 54, 204, 143,
+    81, 9, 135, 55, 244, 170, 64, 190, 114, 39, 217, 130, 13, 166, 83, 1, 147, 168, 54, 78, 216, 243, 120, 153, 178, 229, 145, 201, 113, 172, 78, 142,
+    192, 2, 188, 2, 184, 2, 177, 196, 11, 201, 20, 205, 28, 206, 189, 254, 181, 250, 172, 246, 219, 59, 15, 115, 66, 171, 210, 42, 244, 81, 22, 119,
+    161, 199, 95, 139, 29, 174, 226, 136, 193, 96, 164, 58, 108, 248, 56, 149, 23, 62, 180, 131, 248, 9, 117, 170, 79, 244, 153, 232, 202, 172, 143, 4,
+    3, 3, 13, 21, 29, 0, 251, 246, 61, 116, 171, 44, 81, 119, 233, 198, 177, 125, 62, 52, 37, 239, 199, 175, 139, 80, 44, 11, 218, 168, 133, 94,
+    41, 254, 219, 173, 122, 84, 45, 252, 206, 169, 126, 76, 36, 253, 206, 160, 121, 79, 31, 244, 206, 160, 114, 73, 32, 241, 198, 158, 114, 68, 27, 243,
+    196, 152, 112, 69, 23, 238, 195, 151, 107, 66, 234, 202, 98, 69, 52, 231, 215, 163, 109, 76, 4, 221, 165, 106, 64, 253, 208, 152, 93, 49, 240, 193,
+    138, 80, 33, 227, 178, 124, 66, 18, 213, 164, 110, 52, 4, 200, 150, 96, 39, 246, 187, 137, 83, 25, 232, 174, 123, 70, 13, 219, 161, 110, 57, 0,
+    207, 149, 96, 44, 244, 194, 136, 84, 31, 229, 181, 124, 72, 19, 219, 167, 112, 59, 6, 206, 155, 99, 47, 236, 209, 173, 93, 89, 57, 8, 247, 196,
+    150, 121, 64, 22, 243, 185, 146, 106, 50, 13, 224, 172, 135, 86, 38, 0, 205, 160, 121, 69, 27, 240, 189, 149, 104, 55, 15, 224, 177, 137, 87, 44,
+    2, 208, 166, 122, 73, 32, 244, 196, 154, 237, 216, 203, 127, 121, 121, 77, 44, 28, 243, 198, 175, 138, 91, 64, 30, 238, 208, 176, 130, 97, 65, 21,
+    241, 211, 168, 131, 100, 59, 21, 245, 207, 167, 135, 98, 57, 25, 245, 204, 171, 136, 95, 61, 26, 242, 207, 174, 134, 98, 64, 25, 244, 210, 172, 135,
+    100, 63, 27, 248, 238, 223, 220, 194, 155, 160, 155, 114, 85, 72, 47, 5, 237, 218, 183, 149, 128, 102, 65, 37, 15, 240, 206, 182, 157, 123, 94, 70,
+    41, 7, 238, 213, 180, 151, 126, 98, 66, 39, 14, 239, 208, 183, 156, 124, 97, 71, 41, 11, 241, 214, 183, 155, 129, 100, 69, 43, 18, 242, 213, 188,
+    159, 129, 102, 77, 45, 16, 246, 218, 188, 160, 134, 105, 76, 49, 21, 250, 220, 193, 164, 135, 108, 81, 51, 23, 252, 224, 194, 167, 140, 110, 82, 56,
+    28, 253, 226, 200, 240, 229, 234, 239, 209, 198, 199, 193, 165, 136, 124, 113, 87, 58, 42, 28, 4, 232, 214, 199, 177, 150, 131, 115, 94, 68, 48, 31,
+    11, 242, 221, 204, 184, 160, 138, 121, 102, 78, 56, 39, 20, 253, 231, 212, 194, 171, 149, 131, 112, 90, 67, 49, 30, 8, 242, 223, 205, 183, 161, 141,
+    123, 102, 79, 61, 41, 21, 255, 234, 216, 195, 173, 153, 134, 114, 92, 72, 53, 33, 11, 246, 227, 208, 186, 165, 146, 127, 105, 84, 65, 46, 24, 3,
+    240, 220, 199, 178, 241, 235, 235, 171, 183, 188, 140, 123, 113, 71, 43, 28, 247, 216, 199, 166, 132, 114, 83, 49, 29, 255, 221, 200, 172, 139, 116, 89,
+    56, 33, 6, 229, 205, 180, 146, 122, 96, 64, 39, 14, 238, 212, 187, 155, 129, 104, 73, 46, 22, 247, 220, 195, 165, 137, 113, 83, 58, 30, 1, 227,
+    204, 175, 146, 120, 93, 64, 39, 11, 238, 213, 186, 157, 130, 242, 241, 253, 231, 214, 225, 221, 180, 167, 161, 135, 105, 95, 79, 47, 29, 17, 248, 223,
+    209, 191, 163, 145, 131, 106, 83, 68, 49, 23, 6, 246, 222, 200, 185, 165, 140, 123, 106, 83, 62, 46, 25, 2, 241, 223, 200, 180, 162, 142, 120, 103,
+    84, 62, 42, 25, 4, 239, 221, 202, 180, 161, 143, 122, 102, 84, 64, 42, 24, 6, 240, 219, 202, 182, 161, 142, 124, 103, 83, 65, 45, 24, 5, 243,
+    221, 202, 184, 163, 143, 124, 105, 84, 65, 47, 26, 5, 243, 244, 246, 189, 188, 206, 149, 144, 124, 76, 66, 22, 252, 232, 187, 169, 134, 102, 81, 40,
+    17, 244, 208, 187, 149, 123, 96, 60, 38, 3, 230, 205, 169, 145, 113, 82, 58, 22, 253, 224, 191, 166, 132, 105, 77, 44, 19, 243, 214, 187, 154, 128,
+    97, 67, 41, 8, 237, 206, 176, 151, 118, 91, 62, 30, 6, 229, 201, 172, 141, 114, 83, 54, 27, 251, 224, 194, 163, 137, 245, 253, 6, 214, 236, 233,
+    188, 187, 170, 131, 125, 103, 70, 61, 36, 7, 252, 226, 201, 188, 160, 138, 124, 96, 75, 60, 32, 13, 252, 224, 206, 188, 161, 144, 124, 98, 82, 61,
+    36, 19, 253, 229, 213, 189, 167, 150, 126, 104, 87, 247, 4, 31, 1, 8, 22, 8, 235, 236, 229, 199, 192, 187, 163, 148, 144, 126, 107, 101, 89, 67,
+    59, 49, 29, 17, 9, 247, 232, 224, 210, 192, 184, 172, 154, 143, 133, 116, 103, 94, 78, 63, 54, 41, 24, 14, 2, 242, 231, 220, 204, 191, 181, 167,
+    152, 142, 129, 111, 102, 91, 75, 63, 53, 37, 22, 14, 0, 241, 231, 218, 203, 192, 180, 165, 153, 142, 127, 114, 103, 89, 75, 64, 51, 36, 26, 13,
+    0, 242, 231, 248, 11, 47, 70, 41, 53, 65, 56, 34, 37, 41, 27, 14, 15, 15, 0, 248, 249, 245, 231, 226, 226, 219, 207, 204, 203, 195, 185, 183,
+    181, 171, 164, 162, 157, 148, 142, 141, 134, 125, 122, 119, 111, 104, 101, 97, 89, 83, 80, 75, 67, 62, 59, 53, 45, 41, 38, 30, 24, 20, 16, 9,
+    3, 0, 248, 243, 238, 235, 229, 222, 218, 214, 207, 201, 197, 192, 186, 180, 176, 171, 164, 159, 155, 149, 143, 138, 135, 128, 121, 118, 113, 107, 101, 98,
+    92, 85, 80, 166, 94, 43, 252, 179, 73, 248, 174, 96, 4, 162, 79, 0, 172, 79, 243, 161, 80, 249, 156, 69, 243, 160, 71, 236, 151, 69, 240, 150,
+    62, 235, 151, 64, 231, 144, 62, 233, 145, 57, 228, 144, 59, 226, 139, 55, 227, 140, 52, 222, 139, 54, 222, 134, 50, 222, 136, 47, 217, 134, 49, 218,
+    130, 45, 217, 155, 76, 13, 132, 52, 229, 111, 246, 156, 51, 180, 83, 240, 115, 12, 170, 52, 198, 100, 244, 130, 31, 179, 63, 218, 113, 254, 150, 47,
+    189, 82, 235, 125, 15, 169, 60, 204, 102, 251, 139, 35, 186, 74, 223, 120, 9, 157, 54, 200, 167, 104, 62, 249, 132, 64, 249, 146, 44, 223, 141, 36,
+    200, 121, 32, 186, 100, 18, 180, 83, 0, 171, 73, 238, 155, 66, 225, 138, 54, 217, 123, 39, 207, 113, 22, 194, 104, 10, 178, 93, 1, 165, 78, 247,
+    154, 64, 234, 145, 52, 220, 134, 42, 207, 120, 32, 196, 107, 20, 186, 94, 6, 175, 84, 249, 178, 130, 106, 70, 234, 152, 95, 35, 213, 123, 56, 249,
+    176, 90, 18, 209, 139, 57, 238, 171, 102, 24, 203, 134, 66, 247, 169, 98, 31, 213, 135, 63, 251, 179, 102, 29, 216, 145, 69, 251, 181, 111, 36, 217,
+    147, 77, 3, 184, 112, 43, 226, 151, 78, 9, 193, 118, 45, 231, 160, 85, 11, 197, 126, 52, 204, 187, 184, 88, 63, 30, 197, 149, 109, 33, 233, 191,
+    122, 61, 17, 209, 147, 101, 40, 233, 186, 127, 64, 16, 214, 151, 102, 45, 238, 188, 133, 71, 18, 220, 157, 105, 51, 246, 192, 139, 77, 23, 226, 165,
+    110, 57, 252, 198, 145, 85, 29, 232, 173, 116, 64, 5, 204, 152, 93, 36, 239, 181, 123, 71, 214, 211, 228, 176, 127, 109, 79, 10, 231, 205, 155, 103,
+    73, 37, 237, 199, 167, 121, 73, 40, 2, 207, 169, 135, 89, 45, 10, 226, 179, 141, 105, 60, 17, 237, 196, 151, 113, 76, 31, 245, 209, 167, 123, 85,
+    47, 3, 218, 181, 139, 96, 58, 19, 231, 191, 153, 111, 68, 31, 247, 203, 163, 126, 83, 41, 195, 177, 178, 149, 56, 8, 226, 178, 102, 44, 1, 207,
+    138, 80, 34, 239, 173, 116, 68, 16, 209, 153, 104, 52, 246, 190, 140, 87, 26, 227, 177, 122, 63, 8, 214, 160, 101, 46, 251, 197, 138, 83, 32, 234,
+    175, 121, 70, 15, 212, 158, 107, 52, 250, 196, 144, 90, 31, 232, 205, 203, 217, 206, 166, 96, 62, 34, 3, 209, 157, 122, 91, 53, 3, 216, 182, 148,
+    106, 59, 20, 242, 205, 160, 118, 81, 46, 7, 218, 178, 142, 107, 64, 21, 239, 203, 165, 122, 81, 44, 8, 223, 181, 142, 105, 67, 26, 240, 203, 166,
+    127, 85, 45, 8, 227, 186, 145, 106, 69, 30, 245, 205, 168, 130, 195, 188, 187, 104, 40, 4, 209, 121, 71, 26, 210, 144, 98, 40, 223, 171, 120, 52,
+    247, 197, 137, 70, 17, 219, 153, 95, 43, 237, 174, 121, 64, 1, 199, 145, 83, 22, 225, 166, 104, 48, 248, 186, 127, 73, 14, 207, 152, 96, 34, 232,
+    177, 207, 217, 229, 205, 121, 87, 62, 25, 216, 175, 145, 106, 49, 8, 231, 191, 138, 97, 63, 21, 227, 187, 152, 109, 61, 21, 241, 198, 150, 111, 74,
+    29, 241, 202, 164, 120, 75, 36, 254, 210, 165, 127, 88, 43, 0, 217, 178, 134, 90, 52, 12, 224, 181, 143, 102, 58, 16, 233, 192, 148, 107, 68, 27,
+    239, 219, 245, 11, 7, 233, 176, 156, 142, 123, 85, 48, 28, 11, 241, 204, 176, 157, 136, 106, 73, 49, 29, 5, 229, 201, 179, 157, 130, 99, 74, 52,
+    27, 255, 227, 204, 181, 155, 125, 100, 77, 53, 25, 253, 229, 206, 181, 152, 127, 103, 79, 52, 25, 0, 232, 207, 179, 154, 244, 44, 83, 32, 25, 36,
+    26, 244, 246, 246, 215, 206, 207, 189, 170, 169, 160, 138, 132, 128, 108, 97, 94, 80, 64, 59, 50, 32, 25, 19, 2, 246, 242, 229, 214, 209, 199, 183,
+    175, 168, 153, 142, 136, 123, 110, 103, 93, 78, 70, 62, 48, 37, 30, 18, 5, 254, 244, 230, 221, 213, 199, 189, 181, 170, 73, 226, 98, 198, 240, 71,
+    170, 7, 71, 149, 244, 79, 151, 230, 66, 156, 232, 55, 145, 235, 56, 136, 226, 58, 137, 218, 51, 139, 219, 43, 132, 220, 44, 125, 213, 45, 126, 207,
+    39, 126, 208, 33, 121, 208, 33, 115, 202, 34, 115, 197, 30, 115, 197, 22, 42, 165, 248, 232, 42, 102, 107, 159, 216, 234, 24, 79, 103, 147, 200, 228,
+    14, 66, 98, 138, 189, 223, 7, 56, 92, 131, 180, 217, 0, 49, 86, 125, 173, 211, 250, 42, 81, 119, 167, 206, 245, 36, 75, 114, 160, 200, 239, 30,
+    70, 108, 154, 195, 234, 23, 64, 104, 148, 190, 229, 18, 59, 98, 143, 185, 74, 231, 92, 136, 205, 47, 132, 178, 9, 100, 163, 234, 67, 146, 209, 37,
+    121, 189, 8, 94, 170, 239, 67, 148, 217, 40, 123, 197, 14, 98, 176, 248, 71, 153, 226, 46, 129, 205, 22, 103, 183, 0, 78, 160, 235, 54, 135, 213,
+    31, 110, 190, 10, 86, 167, 244, 62, 142, 222, 40, 118, 198, 19, 94, 171, 105, 37, 183, 48, 114, 233, 103, 219, 50, 163, 30, 143, 238, 95, 215, 71,
+    171, 28, 147, 1, 104, 217, 79, 188, 37, 151, 12, 120, 226, 85, 200, 52, 160, 18, 133, 241, 93, 208, 66, 175, 27, 142, 0, 107, 217, 76, 188, 39,
+    152, 10, 123, 231, 85, 201, 152, 128, 41, 132, 48, 195, 52, 217, 101, 228, 133, 13, 149, 51, 183, 70, 225, 100, 246, 142, 18, 167, 60, 193, 87, 234,
+    113, 8, 151, 33, 184, 70, 210, 104, 243, 130, 24, 162, 51, 199, 81, 227, 118, 1, 148, 38, 176, 69, 211, 97, 245, 133, 16, 164, 181, 184, 135, 253,
+    187, 127, 27, 191, 128, 44, 202, 133, 56, 215, 142, 68, 229, 151, 79, 245, 162, 90, 4, 175, 101, 19, 187, 112, 33, 201, 124, 47, 215, 136, 60, 230,
+    148, 72, 244, 161, 85, 3, 174, 97, 17, 187, 110, 32, 202, 123, 44, 216, 135, 58, 151, 120, 40, 179, 33, 196, 101, 230, 110, 14, 167, 40, 188, 89,
+    234, 113, 10, 164, 47, 189, 87, 236, 119, 11, 164, 52, 193, 88, 239, 125, 14, 166, 57, 198, 91, 242, 130, 18, 168, 61, 204, 95, 245, 136, 23, 172,
+    66, 211, 98, 249, 140, 199, 207, 114, 17, 224, 114, 40, 238, 129, 65, 250, 151, 88, 4, 175, 111, 19, 200, 129, 38, 225, 146, 60, 248, 162, 84, 13,
+    181, 108, 31, 203, 132, 49, 226, 154, 69, 250, 174, 89, 17, 193, 112, 40, 212, 136, 60, 233, 161, 160, 122, 30, 109, 17, 172, 17, 172, 68, 181, 75,
+    224, 88, 236, 127, 252, 142, 32, 158, 48, 193, 65, 211, 98, 228, 117, 4, 135, 24, 166, 42, 187, 72, 205, 93, 235, 112, 0, 141, 19, 164, 48, 183,
+    71, 210, 194, 181, 125, 253, 169, 107, 26, 171, 100, 29, 183, 100, 30, 198, 105, 31, 209, 114, 35, 215, 125, 40, 221, 136, 46, 225, 146, 56, 231, 153,
+    66, 237, 160, 77, 244, 165, 86, 254, 172, 93, 8, 179, 100, 227, 236, 208, 162, 65, 23, 244, 194, 119, 73, 34, 237, 171, 125, 83, 27, 223, 177, 133,
+    77, 20, 230, 184, 127, 73, 27, 235, 178, 125, 79, 30, 230, 178, 132, 81, 25, 232, 185, 133, 78, 18, 63, 56, 237, 243, 223, 174, 175, 148, 112, 109,
+    78, 51, 44, 11, 245, 236, 202, 185, 171, 138, 123, 106, 75, 62, 41, 13, 0, 233, 207, 194, 169, 146, 131, 105, 84, 68, 41, 179, 142, 72, 254, 175,
+    79, 224, 136, 58, 235, 149, 52, 213, 129, 49, 222, 132, 37, 205, 122, 40, 209, 117, 26, 197, 114, 29, 196, 104, 17, 190, 106, 18, 183, 95, 10, 108,
+    247, 99, 182, 221, 62, 162, 238, 46, 140, 234, 50, 126, 219, 52, 124, 206, 42, 127, 201, 30, 121, 202, 23, 110, 199, 21, 102, 190, 20, 98, 181, 14,
+    97, 194, 155, 70, 169, 96, 255, 124, 45, 197, 79, 252, 144, 34, 204, 93, 246, 157, 45, 201, 109, 253, 156, 62, 206, 111, 14, 160, 66, 222, 115, 21,
+    173, 5, 25, 16, 180, 161, 149, 98, 54, 38, 4, 209, 188, 160, 110, 85, 59, 13, 238, 214, 172, 137, 113, 75, 36, 11, 233, 193, 166, 135, 95, 69,
+    146, 200, 223, 217, 10, 57, 72, 93, 139, 177, 191, 224, 11, 41, 62, 99, 138, 163, 190, 230, 8, 31, 64, 103, 133, 158, 195, 130, 6, 119, 225, 30,
+    114, 222, 72, 158, 236, 81, 185, 22, 104, 200, 47, 143, 227, 64, 165, 7, 94, 185, 30, 127, 217, 52, 90, 175, 228, 208, 17, 63, 67, 125, 166, 183,
+    237, 18, 42, 94, 128, 157, 207, 239, 16, 64, 95, 131, 177, 208, 246, 150, 33, 155, 198, 53, 174, 6, 89, 206, 53, 132, 243, 95, 179, 26, 136, 226,
+    67, 176, 16, 109, 217, 62, 153, 71, 127, 171, 189, 171, 211, 250, 4, 13, 49, 81, 89, 110, 144, 169, 179, 206, 238, 1, 17, 46, 75, 150, 24, 126,
+    163, 26, 118, 181, 38, 122, 200, 52, 132, 218, 67, 145, 237, 82, 159, 255, 96, 175, 210, 141, 61, 156, 70, 246, 124, 14, 186, 82, 219, 131, 33, 171,
+    78, 239, 124, 26, 189, 77, 27, 28, 175, 165, 146, 61, 48, 239, 205, 177, 111, 89, 33, 252, 218, 161, 134, 80, 44, 127, 231, 75, 170, 233, 35, 129,
+    224, 52, 115, 197, 33, 121, 194, 13, 101, 190, 15, 219, 156, 89, 247, 120, 50, 233, 126, 27, 209, 127, 20, 189, 112, 21, 176, 94, 105, 184, 4, 57,
+    68, 138, 210, 254, 36, 103, 168, 208, 2, 67, 126, 168, 240, 196, 149, 88, 232, 177, 128, 62, 229, 170, 116, 46, 223, 162, 105, 116, 204, 34, 87, 114,
+    197, 21, 65, 120, 199, 14, 59, 126, 201, 240, 195, 149, 79, 225, 175, 124, 45, 218, 164, 107, 25, 210, 124, 220, 59, 138, 167, 254, 89, 164, 215, 42,
+    129, 200, 250, 215, 179, 109, 16, 234, 193, 112, 48, 6, 210, 133, 96, 163, 230, 15, 19, 82, 144, 175, 207, 10, 65, 229, 174, 119, 45, 180, 119, 60,
+    235, 139, 73, 96, 163, 233, 41, 67, 101, 165, 229, 22, 55, 217, 151, 87, 13, 138, 57, 246, 171, 65, 202, 122, 44, 221, 133, 15, 168, 84, 1, 161,
+    176, 59, 81, 219, 245, 121, 154, 191, 237, 150, 204, 115, 173, 79, 143, 204, 9, 193, 6, 187, 4, 178, 208, 18, 205, 23, 207, 29, 207, 201, 5, 185,
+    253, 174, 247, 231, 65, 19, 118, 68, 172, 221, 47, 248, 83, 23, 120, 171, 204, 98, 141, 30, 184, 231, 139, 195, 97, 173, 62, 111, 249, 57, 158, 27,
+    65, 181, 139, 252, 11, 118, 177, 82, 246, 154, 238, 205, 174, 143, 11, 6, 4, 19, 23, 30, 6, 253, 247, 66, 118, 172, 48, 83, 120,
+};
+
+/* the presets (v375): Combo Model F's own 32 - name; the buttons lit (bit 0 VIBRATO .. 7 STRINGS); HEAVY; 2 2/3';
+ * the BOOSTER (0 off, 1 knee 0, 2 knee half, 3 ALL) */
+#define FF_NPRE 32
+static const struct { const char *name; uint8_t lit, deep, x23, boost; } FF_PRE[FF_NPRE] = {
+    { "DEFAULT", 0xEE, 0, 0, 0 },
+    { "BASS 16", 0x22, 0, 0, 0 },
+    { "STRINGS 16", 0xC2, 0, 0, 0 },
+    { "FLUTE 8", 0x24, 0, 0, 0 },
+    { "STRINGS 8", 0x84, 0, 0, 0 },
+    { "FLUTE 4", 0x28, 0, 0, 0 },
+    { "STRINGS 4", 0x88, 0, 0, 0 },
+    { "WHITE TABS", 0xEE, 0, 1, 0 },
+    { "MULTI-TONE BOOSTER", 0xEE, 0, 1, 1 },
+    { "ALL BOOSTER", 0xEE, 0, 1, 3 },
+    { "MELLOW", 0x66, 0, 0, 1 },
+    { "EERIE", 0x31, 0, 1, 1 },
+    { "CHEAP", 0x64, 0, 0, 0 },
+    { "THIN", 0x6C, 1, 0, 0 },
+    { "CHEESY", 0x9D, 0, 0, 3 },
+    { "CHIPMUNK", 0x95, 0, 1, 1 },
+    { "JAZZ", 0x32, 0, 1, 0 },
+    { "CHURCH", 0x3E, 1, 0, 0 },
+    { "CAREFUL AXE", 0x6C, 0, 1, 1 },
+    { "INCENSE", 0xEE, 0, 0, 3 },
+    { "TWO SHOT", 0xEF, 0, 0, 0 },
+    { "BULLY WOOLY", 0x27, 1, 0, 1 },
+    { "FULL FLUTES", 0x2E, 0, 1, 0 },
+    { "FULL STRINGS", 0x8E, 0, 1, 0 },
+    { "HARPSICHORD", 0xAE, 0, 0, 0 },
+    { "SAWTOOTH", 0x42, 0, 0, 2 },
+    { "OCTAVE 1", 0x46, 0, 0, 2 },
+    { "OCTAVE 2", 0x4A, 0, 0, 2 },
+    { "16 + 2-2/3", 0x42, 0, 1, 2 },
+    { "8 + 2-2/3", 0x44, 0, 1, 2 },
+    { "FIFTHS", 0x48, 0, 1, 2 },
+    { "BASS SOLO", 0x24, 0, 0, 0 },
+};
+
+/* the registration's waveform at each pitch, one cycle (8 bits; 512 samples below C3, 256 above), and its scale */
+#define FFW_SZ(p) ((p) < 48 ? 512 : 256)
+static int8_t g_ffw[12 * 513 + 68 * 257];
+static float g_ffw_sc[FFP_N];
+static int g_ffw_ofs[FFP_N];
+static int g_ff_key2 = -1;
+static int g_ff_x23 = 0, g_ff_boost = 0, g_ff_pre = -1;   /* (from a preset: 2 2/3', the BOOSTER - 0 off, 1 knee 0, 2 half, 3 ALL) */
+static void ff_cab_init(void);
+static void ff_cab_h(float f, float *hr, float *hi);
+static void ff_init(void) {
+    int o = 0;
+    for (int i = 0; i < FFP_N; i++) { g_ffw_ofs[i] = o; o += FFW_SZ(FFP_LO + i) + 1; }
+    for (int v = 0; v < 3; v++) g_ff_vg[v] = 1.0f;
+    ff_cab_init();
+}
+static int ff_relay(int old, int x23) {      /* (the buttons, v372-v381's layout -> v382's: 16' 8' 4' 2 2/3' / VIB D P S) */
+    return ((old >> 1) & 7) | (x23 ? 8 : 0) | ((old & 1) << 4) | (old & 0xE0);
+}
+static void ff_apply_pre(int i) {           /* (a preset: its buttons, vibrato, BOOSTER - in the organ, bank A on) */
+    int lit = ff_relay(FF_PRE[i].lit, FF_PRE[i].x23);
+    for (int v = 0; v < 8; v++) g_voice_on[v] = (lit >> v) & 1;
+    g_ff_deep = FF_PRE[i].deep; g_ff_fast = (FF_PRE[i].lit >> 4) & 1; g_ff_boost = FF_PRE[i].boost; g_ff_pre = i;
+}
+static const char *ff_pre_name(int i) { return FF_PRE[i].name; }
+static int ff_pre_changed(void) {            /* (the buttons moved since the preset: its name shown dim) */
+    if (g_ff_pre < 0) return 0;
+    int lit = ff_relay(FF_PRE[g_ff_pre].lit, FF_PRE[g_ff_pre].x23);
+    for (int v = 0; v < 8; v++) if ((g_voice_on[v] ? 1 : 0) != ((lit >> v) & 1)) return 1;
+    return g_ff_deep != FF_PRE[g_ff_pre].deep || g_ff_fast != ((FF_PRE[g_ff_pre].lit >> 4) & 1) || g_ff_boost != FF_PRE[g_ff_pre].boost;
+}
+static void ff_build(const float *w) {      /* (each pitch's cycle: the voices lit, their measured overtones added) */
+    static float re[96], im[96], buf[513];
+    for (int i = 0; i < FFP_N; i++) {
+        int p = FFP_LO + i, K = FFP_K[0][i], N = FFW_SZ(p);
+        for (int k = 0; k < 96; k++) re[k] = im[k] = 0.0f;
+        for (int v = 0; v < FFP_V; v++) {
+            if (w[v] == 0.0f) continue;
+            int kv = FFP_K[v][i], o = FFP_OFS[v][i];
+            if (kv > K) K = kv;
+            for (int k = 0; k < kv; k++) {
+                int a = FFP_AMP[o + k];
+                if (a == 255) continue;
+                float m = w[v] * FFP_REF[v][i] * exp2f(-(float)a * (0.5f / 6.0206f)), ph = 6.2831853f * (float)FFP_PH[o + k] / 256.0f;
+                re[k] += m * cosf(ph); im[k] += m * sinf(ph);
+            }
+        }
+        {   /* (v382: the cabinet - its response at each overtone, built into the table: nothing to play at the time) */
+            const float f0 = 440.0f * exp2f((float)(p - 69) / 12.0f);
+            for (int k = 0; k < K && k < 96; k++) {
+                if (re[k] == 0.0f && im[k] == 0.0f) continue;
+                float hr, hi; ff_cab_h(f0 * (float)(k + 1), &hr, &hi);
+                float a = re[k] * hr - im[k] * hi; im[k] = re[k] * hi + im[k] * hr; re[k] = a;
+            }
+        }
+        float pk = 0.0f;
+        for (int n = 0; n < N; n++) buf[n] = 0.0f;
+        for (int k = 0; k < K; k++) {
+            if (re[k] == 0.0f && im[k] == 0.0f) continue;
+            float st = 6.2831853f * (float)(k + 1) / (float)N, cs = cosf(st), sn = sinf(st), c = re[k], d = im[k];
+            for (int n = 0; n < N; n++) {       /* (re cos - im sin, turned a step at a time) */
+                buf[n] += c;
+                float t = c * cs - d * sn; d = c * sn + d * cs; c = t;
+            }
+        }
+        for (int n = 0; n < N; n++) { float a = buf[n] < 0.0f ? -buf[n] : buf[n]; if (a > pk) pk = a; }
+        float sc = pk > 0.0f ? 127.0f / pk : 0.0f;
+        int8_t *t = &g_ffw[g_ffw_ofs[i]];
+        for (int n = 0; n < N; n++) { float q = buf[n] * sc; t[n] = (int8_t)(q < 0.0f ? q - 0.5f : q + 0.5f); }
+        t[N] = t[0];
+        g_ffw_sc[i] = pk > 0.0f ? pk / 127.0f : 0.0f;
+    }
+}
+/* AUTO LEVEL (v377, as Combo Model F's "Auto Adjust Volume"): every registration as loud as 8' + 4' PRINCIPALE - the
+ * registration's one cycle at C4 (its footages together, 2 2/3' added in power: it's not locked), its RMS against that */
+#ifndef FF_X23_W
+#define FF_X23_W 0.25f                     /* (v384: 2 2/3' counted at a quarter of its power - adding it builds a little, as on the organ, never drops) */
+#endif
+#ifndef FF_AUTO_REF
+#define FF_AUTO_REF 0.005590f              /* (v384: the pivot for the gentle 2.5:1 - the presets centred where the other banks are) */
+#endif
+static float g_ff_auto = 1.0f;               /* (the gain now: the bus eases to it) */
+#ifndef FF_AUTO_K
+#define FF_AUTO_K 0.6f                     /* (v384: how much of the difference it evens out - a gentle 2.5:1, not all of it: more
+                                              tabs still sound fuller) */
+#endif
+static __attribute__((unused)) float ff_auto_gain(float r) { return r > 1.0e-6f ? powf(FF_AUTO_REF / r, FF_AUTO_K) : 1.0f; }
+/* (v385) AUTO LEVEL from each registration's measured loudness (no leveling; LUFS + 30, quarter dB): the
+ * footages (16' 1, 8' 2, 4' 4, 2 2/3' 8) by the voices (DOLCE 1, PRINCIP 2, STRINGS 4); the BOOSTERs by the footages;
+ * low, middle and high chords together, through the cabinet with its bass shelf. Then evened out like a gentle
+ * compressor, 2.5:1 about the middle - a tab added builds (in a few registers a voice tab, as on the
+ * organ itself, can come out a touch quieter) */
+static const uint8_t FF_LT0[15][7] = {
+    {  52,  46,  66,  52,  68,  52,  72 },
+    {  42,  37,  59,  48,  63,  51,  67 },
+    {  64,  58,  79,  67,  82,  69,  86 },
+    {  17,  28,  50,  58,  60,  63,  68 },
+    {  54,  52,  72,  70,  78,  73,  83 },
+    {  48,  48,  70,  70,  77,  74,  83 },
+    {  66,  63,  84,  79,  89,  82,  94 },
+    {  23,  45,  61,  75,  74,  78,  82 },
+    {  55,  58,  75,  79,  83,  82,  90 },
+    {  48,  54,  73,  79,  82,  83,  89 },
+    {  66,  65,  85,  84,  91,  87,  96 },
+    {  36,  54,  72,  84,  84,  88,  91 },
+    {  58,  63,  81,  87,  90,  91,  97 },
+    {  53,  61,  81,  88,  90,  92,  97 },
+    {  68,  70,  89,  92,  97,  95, 102 }
+};
+static const uint8_t FF_LTB[3][15] = {
+    {  53,  43,  65,  19,  56,  49,  67,  29,  57,  50,  67,  40,  60,  55,  70 },
+    {  52,  46,  66,  53,  66,  66,  76,  69,  75,  74,  80,  78,  83,  83,  87 },
+    {  55,  54,  72,  69,  78,  80,  87,  84,  88,  88,  92,  94,  97,  97, 100 }
+};
+#define FF_LV_MID (-12.3f)
+#ifndef FF_LV_OUT
+#define FF_LV_OUT (-18.6f)                  /* (the middle registration: here - as loud as the other banks) */
+#endif
+#ifndef FF_LV_HI
+#define FF_LV_HI 0.4f                       /* (past the middle: what's left of a step - 2.5:1) */
+#endif
+#ifndef FF_LV_LO
+#define FF_LV_LO 0.4f                       /* (below it too) */
+#endif
+#ifndef FF_LV_X23
+#define FF_LV_X23 0.6f                      /* (how much of 2 2/3''s own step is counted) */
+#endif
+static float ff_auto_tab(const int *von) {
+    int f = (von[0] ? 1 : 0) | (von[1] ? 2 : 0) | (von[2] ? 4 : 0) | (von[3] ? 8 : 0), v = (von[5] ? 1 : 0) | (von[6] ? 2 : 0) | (von[7] ? 4 : 0);
+#ifdef FF_LV_OFF
+    return 1.0f;                               /* (bench: the raw loudness, to measure the table) */
+#endif
+    if (!f || (!v && !g_ff_boost)) return 1.0f;
+    float raw = (float)(g_ff_boost ? FF_LTB[g_ff_boost - 1][f - 1] : FF_LT0[f - 1][v - 1]) * 0.25f - 30.0f, est = raw;
+    if ((f & 8) && f != 8) {                   /* (2 2/3' with others: only part of its own step counted) */
+        float r0 = (float)(g_ff_boost ? FF_LTB[g_ff_boost - 1][(f & 7) - 1] : FF_LT0[(f & 7) - 1][v - 1]) * 0.25f - 30.0f;
+        est = r0 + (raw - r0) * FF_LV_X23;
+    }
+    float d = est - FF_LV_MID, out = FF_LV_OUT + d * (d > 0.0f ? FF_LV_HI : FF_LV_LO);
+    return exp2f((out - est) * (0.16609640f));   /* (dB -> gain: 2^(dB / 6.0206)) */
+}
+/* FARFISA: Combo Model F's speaker cabinet (its "#2", on in all its presets), measured through it (v382): a low cut, a
+ * low-pass, five peaks and dips - about 1 dB from it, 60 Hz to 16 kHz; built into the tables (ff_build) */
+#define FF_CAB_N 8                           /* (v385: and a low shelf - a third of the deep bass it takes, back) */
+static float g_cab_b[FF_CAB_N][3], g_cab_a[FF_CAB_N][2];   /* (each section: b0 b1 b2, a1 a2 - a0 1) */
+static void ff_cab_init(void) {
+    static const float PK[5][3] = { { 208.30f, 2.251f, 7.128f }, { 383.08f, 2.779f, -4.981f }, { 1237.85f, 4.483f, -7.166f }, { 3104.44f, 1.184f, 9.714f }, { 8409.75f, 1.441f, -18.359f } };
+    const float hp_f = 26.26f, hp_q = 0.300f, lp_f = 7742.30f, lp_q = 1.239f;
+    for (int k = 0; k < FF_CAB_N; k++) {
+        float b0, b1, b2, a0, a1, a2;
+        if (k < 2) {
+            float fc = k ? lp_f : hp_f, q = k ? lp_q : hp_q, w = 6.2831853f * fc / (float)FM1_AUDIO_RATE, al = sinf(w) / (2.0f * q), c = cosf(w);
+            if (k) { b0 = (1.0f - c) * 0.5f; b1 = 1.0f - c; b2 = b0; } else { b0 = (1.0f + c) * 0.5f; b1 = -(1.0f + c); b2 = b0; }
+            a0 = 1.0f + al; a1 = -2.0f * c; a2 = 1.0f - al;
+        } else if (k < 7) {
+            const float *q3 = PK[k - 2];
+            float A = powf(10.0f, q3[2] / 40.0f), w = 6.2831853f * q3[0] / (float)FM1_AUDIO_RATE, al = sinf(w) / (2.0f * q3[1]), c = cosf(w);
+            b0 = 1.0f + al * A; b1 = -2.0f * c; b2 = 1.0f - al * A; a0 = 1.0f + al / A; a1 = -2.0f * c; a2 = 1.0f - al / A;
+        }
+        else {                                   /* (v385) a low shelf, +1.6 dB under ~100 Hz: 63 Hz -4.0 -> -2.6 dB, 50 Hz -5.5 -> -3.9 */
+            float A = powf(10.0f, 1.6f / 40.0f), w = 6.2831853f * 100.0f / (float)FM1_AUDIO_RATE, c = cosf(w), sq = sqrtf(A);
+            float al = sinf(w) * 0.5f * sqrtf(2.0f);   /* (shelf slope 1) */
+            b0 = A * ((A + 1.0f) - (A - 1.0f) * c + 2.0f * sq * al); b1 = 2.0f * A * ((A - 1.0f) - (A + 1.0f) * c);
+            b2 = A * ((A + 1.0f) - (A - 1.0f) * c - 2.0f * sq * al);
+            a0 = (A + 1.0f) + (A - 1.0f) * c + 2.0f * sq * al; a1 = -2.0f * ((A - 1.0f) + (A + 1.0f) * c);
+            a2 = (A + 1.0f) + (A - 1.0f) * c - 2.0f * sq * al;
+        }
+        g_cab_b[k][0] = b0 / a0; g_cab_b[k][1] = b1 / a0; g_cab_b[k][2] = b2 / a0; g_cab_a[k][0] = a1 / a0; g_cab_a[k][1] = a2 / a0;
+    }
+}
+static void ff_cab_h(float f, float *hr, float *hi) {   /* (its response at f, as a complex gain) */
+    float w = 6.2831853f * f / (float)FM1_AUDIO_RATE, c1 = cosf(w), s1 = sinf(w), c2 = c1 * c1 - s1 * s1, s2 = 2.0f * s1 * c1;
+    float r = 1.0f, i = 0.0f;
+    for (int k = 0; k < FF_CAB_N; k++) {
+        float nr = g_cab_b[k][0] + g_cab_b[k][1] * c1 + g_cab_b[k][2] * c2, ni = -(g_cab_b[k][1] * s1 + g_cab_b[k][2] * s2);
+        float dr = 1.0f + g_cab_a[k][0] * c1 + g_cab_a[k][1] * c2, di = -(g_cab_a[k][0] * s1 + g_cab_a[k][1] * s2);
+        float dd = dr * dr + di * di, qr = (nr * dr + ni * di) / dd, qi = (ni * dr - nr * di) / dd;
+        float t = r * qr - i * qi; i = r * qi + i * qr; r = t;
+    }
+    *hr = r; *hi = i;
+}
+static float ff_kw(float f) { float q = (f / 1700.0f) * (f / 1700.0f); return (1.0f + 1.51f * q) / (1.0f + q); }   /* (the ear: +4 dB up top) */
+static __attribute__((unused)) float ff_reg_rms(const int *von, int x23) {   /* (the registration's loudness: C3, C4, C5 and C6 together, each
+                                                       overtone's power with the ear's weighting - its highs count more) */
+    static float cs[256], sn[256], cyc[256];
+    static int init = 0;
+    if (!init) { init = 1; for (int n = 0; n < 256; n++) { cs[n] = cosf(6.2831853f * (float)n / 256.0f); sn[n] = sinf(6.2831853f * (float)n / 256.0f); } }
+    float e = 0.0f;
+    for (int oc = 0; oc < 4; oc++) {
+        const int note = 48 + 12 * oc;
+        const int P[3] = { note - 12, note, note + 12 }, R[3] = { 1, 2, 4 };
+        const float f16 = 440.0f * exp2f((float)(note - 12 - 69) / 12.0f);
+        for (int n = 0; n < 256; n++) {
+            float ph = (float)n / 256.0f, x = 0.0f;
+            for (int f = 0; f < 3; f++) {
+                if (!von[f]) continue;                  /* (v382: 16' 8' 4' on the first three) */
+                int pp = P[f] < FFP_LO ? FFP_LO : (P[f] > FFP_LO + FFP_N - 1 ? FFP_LO + FFP_N - 1 : P[f]);
+                int i = pp - FFP_LO, N = FFW_SZ(pp);
+                float q = ph * (float)R[f]; q -= (float)(int)q;
+                x += g_ffw_sc[i] * (float)g_ffw[g_ffw_ofs[i] + (int)(q * (float)N)];
+            }
+            cyc[n] = x;
+        }
+        for (int k = 1; k < 100 && (float)k * f16 < 16000.0f; k++) {
+            float c = 0.0f, d = 0.0f;
+            for (int n = 0; n < 256; n++) { int j = (k * n) & 255; c += cyc[n] * cs[j]; d += cyc[n] * sn[j]; }
+            e += (c * c + d * d) * (2.0f / 65536.0f) * ff_kw(f16 * (float)k);
+        }
+        if (x23) {                             /* (the fifth: its own power, weighted the same) */
+            int pp = note + 19 > FFP_LO + FFP_N - 1 ? FFP_LO + FFP_N - 1 : note + 19;
+            int i = pp - FFP_LO, N = FFW_SZ(pp), st = 256 / N > 0 ? 1 : 1;
+            (void)st;
+            float f23 = 440.0f * exp2f((float)(pp - 69) / 12.0f);
+            for (int k = 1; k < 24 && (float)k * f23 < 16000.0f; k++) {
+                float c = 0.0f, d = 0.0f;
+                for (int n = 0; n < N; n++) {
+                    float y = g_ffw_sc[i] * (float)g_ffw[g_ffw_ofs[i] + n]; int j = ((k * n * 256) / N) & 255;
+                    c += y * cs[j]; d += y * sn[j];
+                }
+                e += (c * c + d * d) * (2.0f / ((float)N * (float)N)) * ff_kw(f23 * (float)k) * FF_X23_W;
+            }
+        }
+    }
+    return sqrtf(e * 0.25f);
+}
+static void ff_update(const int *von) {       /* (the control side: footages as targets the audio eases to; the voices lit -
+                                                 or the BOOSTER - built into the tables when they change) */
+    g_ff_x23 = von[3] ? 1 : 0;                 /* (v382: its own tab) */
+    g_ff_t[0] = von[0] ? 1.0f : 0.0f; g_ff_t[1] = von[1] ? 1.0f : 0.0f; g_ff_t[2] = von[2] ? 1.0f : 0.0f;
+    g_ff_t[3] = g_ff_x23 ? 1.0f : 0.0f;
+    int key = g_ff_boost ? 8 * g_ff_boost : (von[5] ? 1 : 0) | (von[6] ? 2 : 0) | (von[7] ? 4 : 0);
+    static int lkey = -1;                      /* (AUTO LEVEL: worked out again when the footages or the voices change) */
+    int k2 = key | (!!von[0] << 8) | (!!von[1] << 9) | (!!von[2] << 10) | (g_ff_x23 << 11);
+    if (key == g_ff_key2) {
+        if (k2 != lkey) { lkey = k2; g_ff_auto = ff_auto_tab(von); }
+        if (g_ff_auto > 6.0f) g_ff_auto = 6.0f;
+        return;
+    }
+    g_ff_key2 = key;
+    float w[FFP_V];
+    for (int v = 0; v < FFP_V; v++) w[v] = 0.0f;
+    static const int8_t SET[8] = { -1, 0, 1, 3, 2, 4, 5, 6 };   /* (the tabs lit -> their measured mix: D P DP S DS PS DPS) */
+    if (g_ff_boost) w[6 + g_ff_boost] = 1.0f;      /* (the BOOSTER: the voice tabs bypassed, as on the organ) */
+    else if (SET[key & 7] >= 0) w[SET[key & 7]] = 1.0f;
+    ff_build(w);
+    lkey = k2;
+    { g_ff_auto = ff_auto_tab(von); if (g_ff_auto > 6.0f) g_ff_auto = 6.0f; }
+}
+static void ff_vib_block(int frames) {        /* (the block's vibrato and footage levels: start and end) */
+    static float ph = 0.0f, dep = 0.0f, fg[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    const int *von = g_hm ? ((g_bank == 0) ? g_voice_on : g_bank_voices[0]) : g_ff_lit;   /* (OMNI: the organ's tabs as left) */
+    float tgt = von[4] ? (g_ff_deep ? 0.01104f : 0.00754f) : 0.0f;   /* (Combo Model F's, measured: +-19 cents HEAVY, +-13 LIGHT) */
+    float hz = g_ff_fast ? 5.88f : 4.93f;                                  /* (... 5.88 Hz FAST, 4.93 SLOW) */
+    g_ff_vm0 = 1.0f + dep * sinf(6.2831853f * ph);
+    dep += (tgt - dep) * (1.0f - expf(-(float)frames / (0.06f * (float)FM1_AUDIO_RATE)));
+    ph += hz * (float)frames / (float)FM1_AUDIO_RATE; ph -= (float)(int)ph;
+    g_ff_vm1 = 1.0f + dep * sinf(6.2831853f * ph);
+    for (int k = 0; k < 4; k++) { g_ff_f0[k] = fg[k]; fg[k] = g_ff_t[k]; g_ff_f1[k] = fg[k]; }
+}
 static void init_dsp_tables(void) {
+    ff_init();
+    init_rd_tbl();
+    g_hm_pdec = expf(-1.0f / (0.12f * (float)FM1_AUDIO_RATE));
+    init_fl_tbl();
+    init_vh_tbl();
     for (uint32_t i = 0u; i <= SINE_TABLE_SIZE + SINE_TABLE_SIZE / 4u; i++) {
         g_sine_table[i] = sinf(6.2831853f * (float)i / (float)SINE_TABLE_SIZE);
     }
@@ -6706,6 +8916,7 @@ static void init_dsp_tables(void) {
         float f = 440.0f * powf(2.0f, ((float)m - 69.0f) / 12.0f);
         g_midi_inc[m] = f / (float)FM1_AUDIO_RATE;
     }
+    xy_init();                                   /* (XYLO's tables: each note's recording, decays) */
 }
 
 /* Sine and cosine of a phase in cycles (0..1), from one table position.
@@ -6863,12 +9074,28 @@ static float dseq_step_len(void) { return 60.0f * (float)FM1_AUDIO_RATE / ((floa
 
 #define DSEQ_MAX 16
 static int g_dseq_edit_down = 0, g_dseq_edit_used = 0;
+/* (v390) which drum a key or a MIDI note plays: the FM-1's layout (F kick, F# snare, ... by the note's name) - and
+ * below the keyboard, 35..52, GarageBand's / Logic's (General MIDI) drum kit */
+static int drum_of(int note_idx, int is_midi) {
+    if (is_midi && note_idx >= 35 && note_idx <= 52) {
+        static const int8_t GM_IN[18] = {
+            0, 0,          /* 35 36: kick */
+            2, 1, 5, 1,    /* 37 side stick: RIM; 38 snare; 39 clap: CLAVES; 40 snare */
+            9, 3, 9, 3,    /* 41 floor tom: CONGA; 42 closed hat; 43 floor tom: CONGA; 44 pedal hat */
+            8, 3, 8, 7,    /* 45 low tom: LOW BONGO; 46 open hat; 47 low-mid tom: LOW BONGO; 48 hi-mid tom: HIGH BONGO */
+            4, 7, 4, 4     /* 49 crash; 50 high tom: HIGH BONGO; 51 ride; 52 china: CYMBAL */
+        };
+        return GM_IN[note_idx - 35];
+    }
+    int m = is_midi ? note_idx - 53 : note_idx;
+    return ((m % 12) + 12) % 12;
+}
 static void drum_note(int note_idx, int is_midi) {
     if (g_view == VIEW_DSEQ && g_dseq_edit_down) {   /* EDIT + a drum's key: that drum goes - from every step
                                                         (stopped), or from each step reached while held */
         int dd;
         if (!g_dseq_rec && !is_midi) dd = white_step(note_idx) < 0 ? ((g_dseq_cur >= 0 && g_dseq_cur < NUM_DRUMS) ? g_dseq_cur : 0) : -1;
-        else { int m = is_midi ? note_idx - 53 : note_idx; dd = ((m % 12) + 12) % 12; }
+        else dd = drum_of(note_idx, is_midi);
         if (dd < 0) {                                /* (step mode, a white key: its step, every drum) */
             int st = white_step(note_idx);
             if (st >= 0 && st < g_dseq_len) { g_dseq[st] = 0u; g_dseq_ver++; }
@@ -6886,8 +9113,7 @@ static void drum_note(int note_idx, int is_midi) {
         if (st < g_dseq_len) { g_dseq[st] ^= (uint16_t)(1u << dd); g_dseq_skip[st] = 0u; g_dseq_ver++; }
         return;
     }
-    int m = is_midi ? note_idx - 53 : note_idx;
-    int d = ((m % 12) + 12) % 12;
+    int d = drum_of(note_idx, is_midi);
     drum_hit(d, 1.0f);
     if (!g_dseq_rec || g_view != VIEW_DSEQ) return;
     uint16_t bit = (uint16_t)(1u << d);
@@ -7017,7 +9243,8 @@ static void render_drums(float *bl, float *br, int n) {
                     if (g_dseq_step >= 0) g_dseq_loops++;
                     if (g_dseq_next >= 0) { dseq_pat_switch(g_dseq_next); g_dseq_next = -1; }   /* a pattern queued: in at the top */
                 }
-                if (g_dseq_step < 0) g_dseq_loops = 0u;
+                if (g_dseq_step < 0) { g_dseq_loops = 0u; g_met_dn = st; } else g_met_dn++;
+                met_step(g_met_dn, i);
                 g_dseq_step = st;
                 if (g_dseq_erase && g_dseq[st]) { g_dseq[st] = 0u; g_dseq_ver++; }          /* EDIT held: cleared as it passes */
                 if (g_dseq_wipe & g_dseq[st]) { g_dseq[st] &= (uint16_t)~g_dseq_wipe; g_dseq_ver++; }   /* EDIT + drum keys */
@@ -7117,42 +9344,52 @@ static void render_drums(float *bl, float *br, int n) {
 typedef struct {
     float ph, inc, tinc;      /* phase, frequency (cycles a sample), glide target */
     float mph;                /* FM: the modulator's phase */
-    float env;                /* 0..1 */
+    float env;                /* 0..1: the waves' and FM's */
     int gate;                 /* key (or arp step) down */
-    int gate_left;            /* arp/cascade: samples until the note lets go (-1: held) */
+    int gate_left;            /* the ARP's steps: samples until the note lets go (-1: held) */
     int note;                 /* the note (MIDI) */
-    int dk;                   /* PLAIN: past its attack, fading while held */
+    uint32_t age;             /* when struck (the ARP: the oldest makes way) */
+    int xfast;                /* over the guard's count: fading out fast */
+    /* 5TH+OCT, LUSH, FOLDS (WAVES' voices): the fifth's phase, LUSH's two other saws, FOLDS' wobble, the note's time */
+    float p5, p2, p3, flfo, fage;
+    uint32_t seed;
 } PPVoice;
 #define PP_VOICES 8
 static PPVoice g_ppv[PP_VOICES];
 static int g_pp_held[PP_VOICES];         /* the notes held, in the order pressed (0: free) */
-static int g_pp_stack[16], g_pp_nstack;   /* mono modes: the newest held note last */
+static int g_pp_stack[16], g_pp_nstack;   /* GLIDE: the newest held note last */
+static uint32_t g_pp_age[8], g_pp_clock;     /* when each held note came (HOLD: the oldest makes room) */
 static int g_pp_keymidi[32];             /* the note each FM-1 key started */
-static float g_pp_acc = 0.0f;            /* the pattern clock (samples into the step) */
-static int g_pp_arp_i = PP_VOICES - 1, g_pp_arp_oct = -1;      /* the arp's place: restarts on the first note */
-static int g_pp_cs_l = 0, g_pp_cs_c2 = 0;          /* the cascade's place */
-static int g_pp_sweep = 0;                         /* the sweeper's octave */
-static float g_pp_lfo = 0.0f;
 static int g_pp_sh = 0; static float g_pp_hold_l = 0.0f;   /* its lo-fi: every other sample held */
-static uint32_t g_pp_rng = 0x1234567u;
+static int g_pk_arp = 0;                 /* the ARP playing it (its notes, not the keys') */
+static int g_pp_vslot[PP_VOICES] = { -1, -1, -1, -1, -1, -1, -1, -1 };   /* the held note each voice plays (-1: none) */
+static uint8_t g_pp_rehit[PP_VOICES];    /* a held note pressed again (HOLD): XYLO struck again, from its start */
 
-static float pp_freq_inc(int note) {
-    return 440.0f * powf(2.0f, (float)(note - 69) / 12.0f) / (float)FM1_AUDIO_RATE;
+static float pp_freq_inc(int note) {            /* (the table made at power-on: the same numbers, no powf a note) */
+    return g_midi_inc[note < 0 ? 0 : (note > 127 ? 127 : note)];
 }
 static int pp_count(void) { int n = 0; for (int i = 0; i < PP_VOICES; i++) n += g_pp_held[i] != 0; return n; }
 
 static void pp_note_on(int note) {
     if (note < 1 || note > 127) return;
-    int was = pp_count();
     int j;
     for (j = 0; j < PP_VOICES; j++) if (g_pp_held[j] == note) break;
+    if (j < PP_VOICES) g_pp_rehit[j] = 1;   /* (held already - HOLD: hit again, XYLO from the start of its envelope) */
     if (j == PP_VOICES) for (j = 0; j < PP_VOICES; j++) if (!g_pp_held[j]) { g_pp_held[j] = note; break; }   /* up to 8 */
-    if (g_pp_nstack < 16) g_pp_stack[g_pp_nstack++] = note;
-    if (was == 0) {                         /* a new chord: the pattern starts from its first note, now */
-        g_pp_arp_i = PP_VOICES - 1; g_pp_arp_oct = -1;
-        g_pp_cs_l = 3; g_pp_cs_c2 = 2;
-        g_pp_sweep = -1;
-        g_pp_acc = 1.0e9f;
+    if (j == PP_VOICES) {                   /* all 8 held (HOLD: none ever let go): the oldest makes room - else
+                                               every note after the eighth was lost */
+        j = 0;
+        for (int i = 1; i < PP_VOICES; i++) if (g_pp_age[i] < g_pp_age[j]) j = i;
+        g_pp_held[j] = note;
+    }
+    g_pp_age[j] = ++g_pp_clock;
+    {                                       /* GLIDE's list: this note to the top (not twice); full: the
+                                               oldest goes - else, with HOLD, it froze on its 16th note */
+        int k = 0;
+        for (int i = 0; i < g_pp_nstack; i++) if (g_pp_stack[i] != note) g_pp_stack[k++] = g_pp_stack[i];
+        g_pp_nstack = k;
+        if (g_pp_nstack == 16) { for (int i = 1; i < 16; i++) g_pp_stack[i - 1] = g_pp_stack[i]; g_pp_nstack = 15; }
+        g_pp_stack[g_pp_nstack++] = note;
     }
 }
 static void pp_note_off(int note) {
@@ -7166,173 +9403,1146 @@ static void pp_all_off(void) {
     for (int j = 0; j < PP_VOICES; j++) g_pp_held[j] = 0;
     g_pp_nstack = 0;
 }
+
+/* ---- XYLO: a sampled xylophone, 18 notes G3..F6, every 2 notes (an octave above their file numbers), 11025 Hz,
+ * IMA ADPCM (the flute's format): the strike as recorded, then a short loop of its main tone that the code lets die
+ * away (each note's own rate, measured). Each recording as it is, its own soft attack, but for two of the bar's
+ * overtones turned down by a smooth filter through the whole note: 4x (exactly 2 octaves up) to -30 dB, 11x to -34 dB
+ * - on the FM-1's small speaker (it can't play the low main tone) they made the low notes sound 2 octaves up. Data only below: do not edit. */
+#define XY_NZONES 18u
+#define XY_BYTES 39726u
+typedef struct { uint32_t off, n, ls, len; int16_t pred; uint8_t idx; float hz, decay, gain; } xy_zone_t;
+static const xy_zone_t XY_ZONE[XY_NZONES] = {
+    {0u, 4587u, 3358u, 1229u, -916, 61, 197.248f, 0.3325f, 0.31890f},   /* 55 */
+    {2294u, 4639u, 3345u, 1294u, -868, 60, 221.472f, 0.3270f, 0.41154f},   /* 57 */
+    {4614u, 4267u, 3336u, 931u, -2322, 63, 248.809f, 0.5136f, 0.29834f},   /* 59 */
+    {6748u, 4181u, 3312u, 869u, 2774, 63, 279.175f, 0.4166f, 0.40898f},   /* 61 */
+    {8839u, 4251u, 3336u, 915u, 3534, 67, 313.367f, 0.4519f, 0.41072f},   /* 63 */
+    {10965u, 4479u, 3319u, 1160u, 3634, 66, 351.723f, 0.5631f, 0.39874f},   /* 65 */
+    {13205u, 4558u, 3329u, 1229u, 5311, 72, 394.621f, 0.6662f, 0.44634f},   /* 67 */
+    {15484u, 4393u, 3323u, 1070u, -6386, 69, 443.155f, 0.7213f, 0.44948f},   /* 69 */
+    {17681u, 4498u, 3323u, 1175u, 6555, 70, 497.577f, 0.8103f, 0.47846f},   /* 71 */
+    {19930u, 4341u, 3314u, 1027u, -4503, 74, 558.013f, 1.1458f, 0.50227f},   /* 73 */
+    {22101u, 4326u, 3323u, 1003u, -9528, 73, 626.566f, 1.6295f, 0.48288f},   /* 75 */
+    {24264u, 4471u, 3311u, 1160u, -8013, 74, 703.698f, 1.3854f, 0.47713f},   /* 77 */
+    {26500u, 4507u, 3320u, 1187u, 9994, 74, 789.453f, 1.5954f, 0.53306f},   /* 79 */
+    {28754u, 4378u, 3308u, 1070u, 14630, 75, 885.763f, 1.4025f, 0.56270f},   /* 81 */
+    {30943u, 4365u, 3312u, 1053u, 9689, 75, 994.144f, 1.7405f, 0.55316f},   /* 83 */
+    {33126u, 4414u, 3308u, 1106u, -11486, 73, 1117.750f, 1.9856f, 0.56568f},   /* 85 */
+    {35333u, 4359u, 3312u, 1047u, -9916, 73, 1254.519f, 3.3149f, 0.56055f},   /* 87 */
+    {37513u, 4425u, 3312u, 1113u, 13069, 76, 1410.551f, 1.4047f, 0.60047f},   /* 89 */
+};
+static const char XY_B64[] =
+    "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"
+    "zKsIUiQCqNyaCUNDAqnMqwhTJAKp3JoIQiQCuNyaCFIjArjNqhhSMwKpzpoIQySCqM2aGEIkgrjcmhhCNIG4vZspYzOCyMya"
+    "GFIzgsjMmhhDNAG5vqoQUyQBub2bGEQkAbm9mxhEJAHJy6oQYyMBybybEEQkgbm9mxBUI4HJvJsgRCQAycuaKGMjgcm8myBU"
+    "EwHKvJoQVCMAyryaIFQigcm8iyBUIoHKvJoRRSKByryaIEUigcq8miBFIpG6vpkgVBKBysuKIEQjgNrLiiBUEpG6vYogRSKA"
+    "yryKIEUigMu8iSBFIpDKvJkhNiKQ2qwKIDUjkNu8iTBFEoDLvIkwRRKAy7yJQFMSgMutCSA1IpjarIkwNROQ67uJMTYTkOu7"
+    "iUE0I6D7q4kxRRKI27uJMjYToOu7iUI0E5DcuwlBNCOo3KuJQjQToNyriTI2E6j7qgkxNRKgzJwJMTUSmNyqiUI0EqjMnAkx"
+    "NRKYvawJQjQCoNyqCTImEqjrmwlCNBGozJwJMjUSqL2sCEI0Eai9rAhCNBGovawIQjQCqL2sGFEzArjNqghSQwGozJsIUkMB"
+    "qMybCFIkAajMmwhSJBGpzJsIQyUBqL2bCGMzAbnNqgBTMwK5zpoYUiMCuc2bAFMzAsnMqgBTJAG5zKoQYjIBuc2aAFMjgrm+"
+    "qhBjI4K5vqoQYyOCub6qEEQzAcrMmihTM4HJvZoQRDOBur+ZGEQjgbq+mhBEM4HKzJogUzOByr2aIEQjAdqsixBEMwDarJoQ"
+    "VCIAysuaIEQjgcq9iiBEI4HavJkgRCOB2qyaIDUzgOq7iyA2M4DbvIogRSKAyryKIEUigMq8ijBUIoDau5oxRSOQ2qyKIUQj"
+    "kNqsiiFEI5DLrYohNSOQ27yKMUUSgMu8iTA2IpDbrIkwNROQ67uJMTYTkOu7iTE2E5Dru4kxNhOQ67uJQTQjoMy8CTFFEpja"
+    "u4lBJROY26wJMTUimMysCTE1IqjruwlBJQOQzKuJQkQRoNurCUElEqDrq4hCNBKozJwJMTUSmL2sCUI0EqjcqglBNBKo3KoJ"
+    "QjQCqMy7CFI0EajcqohCNAKozLsIUjQCqL2cCVIzAqjNqwhSJAKovasIUyQSqb2cCEI0Aai9nAhCNAGozZoZUjMRuc2bCFMz"
+    "ErnOmghDJAK53JoIQyQCudyaGFIjArnNmxhTMwLJzKoAUyQBucyqEEM0Abm+qhBTJAG5vZsYRCQBub2rEFQjAcm8mxg1NIHJ"
+    "vJsQVCMBur6aKGMjAcq8myBEJIHJy4soYyOBybybIFQjAMq8mig1JIHJvJsgRSKBybyLOFQigcq8miBFIoHKvJogRSKByrya"
+    "IEUigdq7iyA2M4DbvIogRSKRyryKIEUigMq8iiBFIoDKvIowVCKAy7yZIUUigMu8ijFUIpDKvIoxNRSAy7yZMUUSgMu8iTBF"
+    "IojLvIlAUxKAy7yJMTUjkMy8iTFFEpDLrIpBUxKQy7yJQVMSkNurijI2E6Dru4kyNhOg67uJQjQjmM2rCjI2E5jMrAkxNROY"
+    "zKwJQUMSmMyriUJEAqDLrAlBNBKozLsJUkMTqMycCTE1EqjMuwlDNRKovawIQTQSqL2sCDImEqjMqwhCNAOozasIUkMRqMyr"
+    "CFJDEajMqwhDNBKpzZsJUzMDuL6cGUIkEqm9nBlCJBK5zKsIUzQBuMyrCGMjErnNqghTMxLJzKoYQzQCuc2qGEM0Arm+qhhT"
+    "JAK5vasYRCQBqb2rGEQkAbnMmxg0JQG5zJsYRDMBur6rKEQkAbm9qxBUMgG6zZooUzMByq2bKDQlAbq9myg1JAG6vpoQRDOB"
+    "ysyaIFMjgsqtmyBEI4HKvKswRSOBysyKKDQkgcq8miA1JIHKvJogVDKAyryaMEQUgbq9miBFIoHLvJohRSKRyryaIUUikcq8"
+    "mjFUIpHKvJoxVCKA2ruaMUUjgNusijBEI5DarIowRCOQ2qyKMDUjkNu8ijFFIpDLvIoxRSKQy7yKQVMikNu7ikFEEoDbu4pB"
+    "RBKQ2ruKQUQimMu8iUE0IpDMrIkxNROQzKyJMTUTkNy6iUE0E6DMrAkxNROgzKyJMjUTmNyrCUE0E6jMrAkyNSKo3LoJQjQS"
+    "oL2sCkI0E6i9rIlSMxOozbsJQyUDqOurCUM0ErjMrAgyNRKovawJQzQSqb2sGUI0Eqm9rBlCNBK4vawZUjMSuL67CGMzA7i+"
+    "uwhEQwKpzKsZU0MCuMyrGVMkArjMqwhTJAK4vasIRCQCucyrGFMkArnMqxg0JQK5zKsYNCUCub2rGEQkgqm9qxhEJIK5zJsY"
+    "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";
+/* each recording's loudness (its first 0.3 s, dB): XYLO's round robin plays another recording as loud as the note's own */
+static const float XY_LDB[XY_NZONES] = { -18.38f, -18.36f, -18.13f, -15.65f, -14.70f, -15.79f, -11.12f, -11.64f, -11.46f, -10.40f, -10.67f, -11.17f, -9.88f, -9.51f, -10.30f, -10.96f, -10.78f, -11.70f };
+
+/* XYLO struck on a voice: the tape nearest its note, from the start (what was ringing fades in a few ms) */
+static uint8_t g_xy_zone_of[128];           /* each note's recording (the nearest) */
+static float g_xy_dk[XY_NZONES];            /* each one's decay, a sample */
+static uint8_t g_xy_rrz[128][3], g_xy_rrn[128], g_xy_rrc[128], g_xy_rrv[128];   /* round robin: each note's recordings, how many,
+                                                                                      whose turn (XYLO's, REVERSE's) */
+static float g_xy_rrg[128][3];              /* ... each one's level (as loud as the note's own) */
+static float g_xy_mbd[128];                 /* where each note ends (Hz): a note's number from its pitch */
+static void xy_init(void) {                 /* (at power-on: no logf, powf or expf when a note strikes) */
+    for (int m = 0; m < 128; m++) {
+        float f = 440.0f * powf(2.0f, (float)(m - 69) / 12.0f), best = 1e9f;
+        int zi = 0;
+        for (int i = 0; i < (int)XY_NZONES; i++) { float d = fabsf(logf(f / XY_ZONE[i].hz)); if (d < best) { best = d; zi = i; } }
+        g_xy_zone_of[m] = (uint8_t)zi;
+    }
+    for (int i = 0; i < (int)XY_NZONES; i++) g_xy_dk[i] = expf(-XY_ZONE[i].decay / (float)FM1_AUDIO_RATE);
+    for (int m = 0; m < 128; m++) {               /* round robin: each note's turns - its own recording, then the ones
+                                                     within 2 notes of it (below, above; none: the next nearest), each
+                                                     as loud as its own; and where a note ends (its pitch, Hz) */
+        float f = 440.0f * powf(2.0f, (float)(m - 69) / 12.0f);
+        g_xy_mbd[m] = 440.0f * powf(2.0f, ((float)(m - 69) + 0.5f) / 12.0f);
+        int own = 0, n = 1;
+        while (own < (int)XY_NZONES - 1 && f > sqrtf(XY_ZONE[own].hz * XY_ZONE[own + 1].hz)) own++;
+        g_xy_rrz[m][0] = (uint8_t)own; g_xy_rrg[m][0] = 1.0f;
+        for (int pass = 0; pass < 2 && n == 1; pass++)
+            for (int i = 0; i < (int)XY_NZONES && n < 3; i++) {
+                if (i == own) continue;
+                float d = fabsf(12.0f * log2f(f / XY_ZONE[i].hz));
+                if (d <= (pass ? 4.3f : 2.3f)) {
+                    float g = powf(10.0f, (XY_LDB[own] - XY_LDB[i]) / 20.0f);
+                    g_xy_rrz[m][n] = (uint8_t)i; g_xy_rrg[m][n] = g < 0.6f ? 0.6f : (g > 1.6f ? 1.6f : g); n++;
+                    if (pass) break;
+                }
+            }
+        g_xy_rrn[m] = (uint8_t)n;
+    }
+}
+/* XYLO played backwards (REVERSE): each recording's decoder state every 64 samples (predictor | step index << 16) */
+static const uint16_t XYR_BASE[XY_NZONES] = { 0u, 72u, 145u, 212u, 278u, 345u, 415u, 487u, 556u, 627u, 695u, 763u, 833u, 904u, 973u, 1042u, 1111u, 1180u };
+static const uint32_t XYR_CK[1250] = {
+    0x00000000u, 0x004BE886u, 0x00492E9Au, 0x004B1A75u, 0x004BFD59u, 0x0043EC71u, 0x0046D696u, 0x0046E80Cu,
+    0x00461A82u, 0x003F343Au, 0x00431D33u, 0x00410296u, 0x0040C9A3u, 0x003BC721u, 0x0044F797u, 0x003B210Cu,
+    0x003B457Fu, 0x003730F4u, 0x0042EB1Du, 0x003CC3D9u, 0x0034BF52u, 0x003CEFFCu, 0x003E34F0u, 0x003549C2u,
+    0x00362CABu, 0x003CEBC8u, 0x003BB947u, 0x0032BDE7u, 0x003DF92Au, 0x003C38B5u, 0x00354969u, 0x00382C7Eu,
+    0x003DDEA0u, 0x0036B88Eu, 0x0039C3BDu, 0x003CFAB8u, 0x003B4027u, 0x00334563u, 0x003C2444u, 0x003DDD4Cu,
+    0x0035B55Du, 0x0038C761u, 0x003E0249u, 0x00384079u, 0x0032450Bu, 0x003C1BF8u, 0x003AD7BAu, 0x0036B518u,
+    0x0039CC7Eu, 0x003D09C0u, 0x0038400Cu, 0x0030448Au, 0x003B141Au, 0x003BD469u, 0x0034B5D0u, 0x003AD112u,
+    0x003B101Au, 0x003643A6u, 0x003241C3u, 0x003A0E9Eu, 0x003ACEDDu, 0x0032B553u, 0x003BD676u, 0x003D1857u,
+    0x003545E0u, 0x00353E5Bu, 0x003B083Bu, 0x003BC914u, 0x0032B5FAu, 0x003ADC8Au, 0x003B1DC4u, 0x0034487Fu,
+    0x00000000u, 0x005321EDu, 0x0053DA5Bu, 0x004DF6C7u, 0x0049E32Eu, 0x004B2F91u, 0x004AE870u, 0x0046E4F9u,
+    0x00440941u, 0x003F2188u, 0x003ECD30u, 0x003DF769u, 0x003C2DA3u, 0x003BFC50u, 0x003AD020u, 0x003F21E7u,
+    0x00372350u, 0x0039CE86u, 0x003CF220u, 0x0037368Cu, 0x0039FCD2u, 0x0034CACAu, 0x003B1ED5u, 0x003628EFu,
+    0x0038CE1Bu, 0x003CEE94u, 0x00363977u, 0x003CFA4Au, 0x0031C830u, 0x003A1BF2u, 0x003529A4u, 0x0039CE5Du,
+    0x003AEC35u, 0x003638D2u, 0x003BFDE9u, 0x0030C7A8u, 0x003B1B5Cu, 0x003529AEu, 0x0038D360u, 0x0037EB79u,
+    0x00363808u, 0x003BFE9Eu, 0x0031C85Eu, 0x003B1B40u, 0x003529D3u, 0x0036D3CBu, 0x0039EA22u, 0x0035378Eu,
+    0x003BFCF5u, 0x0031CA1Du, 0x00391998u, 0x00332A47u, 0x0038D411u, 0x0039E98Fu, 0x00323620u, 0x0039FE71u,
+    0x0031CA4Bu, 0x003B19F2u, 0x00352A08u, 0x0038D409u, 0x0039E98Fu, 0x003435C9u, 0x003BFEF7u, 0x0030CB16u,
+    0x003B197Eu, 0x0035299Cu, 0x0038D396u, 0x0038E917u, 0x00343591u, 0x003BFEBFu, 0x002ECA72u, 0x003B191Bu,
+    0x003529F5u, 0x00000000u, 0x0057E6CFu, 0x0057FC46u, 0x005122E8u, 0x0052D173u, 0x005421CAu, 0x005007A1u,
+    0x004AC8B1u, 0x00484D61u, 0x004EAA8Cu, 0x004E4DBAu, 0x004AC516u, 0x0046135Eu, 0x00440C82u, 0x0045D9A6u,
+    0x00474317u, 0x0041B5E1u, 0x003B4C41u, 0x003FB9D6u, 0x0041433Fu, 0x0044CFFEu, 0x00410FF9u, 0x00400C19u,
+    0x0040E191u, 0x003D3DE5u, 0x0038B233u, 0x003A5195u, 0x003CB3FBu, 0x003E3C74u, 0x0040DA28u, 0x003F082Cu,
+    0x003F1294u, 0x003CDC04u, 0x003C3B46u, 0x003AB604u, 0x00394B41u, 0x003BB85Bu, 0x003D39A4u, 0x003FDF61u,
+    0x00410964u, 0x00430C69u, 0x003CD8C1u, 0x003D3944u, 0x0036B6FBu, 0x00384D36u, 0x003BB869u, 0x003E384Eu,
+    0x0040DC5Cu, 0x003F09E1u, 0x003F0E65u, 0x003DD88Eu, 0x00383ACCu, 0x0036B831u, 0x00374AE0u, 0x003ABA50u,
+    0x003B3772u, 0x003CDD21u, 0x003F0A54u, 0x003E1006u, 0x003BD817u, 0x00383ABFu, 0x0035B7D4u, 0x00374AE5u,
+    0x003BB8C2u, 0x003C38DEu, 0x003DDCD8u, 0x003E0780u, 0x00000000u, 0x005616F1u, 0x0054BE74u, 0x0052E486u,
+    0x004EFAC9u, 0x004CA5A8u, 0x004A0916u, 0x004EDECBu, 0x0049C07Cu, 0x004B3986u, 0x0048C381u, 0x004B136Du,
+    0x004C2A44u, 0x0047BCB0u, 0x00434B73u, 0x0048EE80u, 0x0046ECA8u, 0x00434EA1u, 0x003FB958u, 0x003F3099u,
+    0x00431067u, 0x0042C4F2u, 0x003B4EBAu, 0x0042D217u, 0x0042FC96u, 0x003F3C42u, 0x003DB001u, 0x003B389Fu,
+    0x003EF6EDu, 0x0043D13Eu, 0x003D4BE0u, 0x003AC622u, 0x00410B7Bu, 0x00412C39u, 0x003DB3D8u, 0x00373E58u,
+    0x0040E83Au, 0x0041E009u, 0x003B45A3u, 0x0039BFCAu, 0x00401995u, 0x003F1AEBu, 0x003EBA39u, 0x0035440Fu,
+    0x003DDB78u, 0x003EF0C6u, 0x003C3CC7u, 0x0038B906u, 0x003D27B6u, 0x003F0B8Cu, 0x003EC6C6u, 0x003946A1u,
+    0x003AD05Du, 0x003FFEB6u, 0x003E3306u, 0x003AB7C5u, 0x003934D4u, 0x0041FCDAu, 0x003ED247u, 0x003A473Du,
+    0x0039C6C0u, 0x003F0DB3u, 0x00402807u, 0x003AB995u, 0x00353DF2u, 0x0040EB07u, 0x00000000u, 0x00586014u,
+    0x00551C2Fu, 0x004EE033u, 0x0050DD01u, 0x0050CFDCu, 0x004FF661u, 0x004C3FB7u, 0x00494330u, 0x0049FE70u,
+    0x0045B13Au, 0x004AC34Fu, 0x004718CAu, 0x00414EBFu, 0x00453C52u, 0x0046DB5Bu, 0x0042AB0Au, 0x0047D80Bu,
+    0x003D3B30u, 0x00435464u, 0x00440F69u, 0x003BB476u, 0x0041B4A5u, 0x004406FAu, 0x003C4E90u, 0x0042423Du,
+    0x0040E219u, 0x003CABF8u, 0x0042D20Cu, 0x003B3564u, 0x003D52C1u, 0x004514F4u, 0x003EC216u, 0x003DB57Fu,
+    0x0045FDFAu, 0x003B48B4u, 0x00404438u, 0x0041E845u, 0x003AADFFu, 0x0040D2FAu, 0x00412C00u, 0x003C4E95u,
+    0x00441AC7u, 0x003AC563u, 0x003EB149u, 0x0043FA95u, 0x003A47C3u, 0x003F42BBu, 0x0042EDE4u, 0x003CB1F9u,
+    0x003FCF2Bu, 0x00402620u, 0x003C5007u, 0x00412159u, 0x003EC940u, 0x003EB296u, 0x0042F4D6u, 0x003944E9u,
+    0x00404318u, 0x0042F4E6u, 0x003AB219u, 0x0041CB66u, 0x004120C4u, 0x003D51C4u, 0x00402400u, 0x003FCC93u,
+    0x003FB26Fu, 0x00000000u, 0x0056BD37u, 0x0053AA55u, 0x004EBD68u, 0x004BCCD1u, 0x004CDAF4u, 0x004EEBC6u,
+    0x004DE6CAu, 0x0046DFAAu, 0x0048EA7Du, 0x0049FEC9u, 0x004913B2u, 0x004B263Cu, 0x0047406Bu, 0x00424D3Fu,
+    0x0043542Bu, 0x00405071u, 0x003E48BFu, 0x004039F2u, 0x00462ADDu, 0x00452046u, 0x00441286u, 0x004201C2u,
+    0x0043E97Eu, 0x0043D5E1u, 0x0044C5D5u, 0x0044BC52u, 0x0041B419u, 0x003EB263u, 0x003CB5CDu, 0x003DC190u,
+    0x0040CEFBu, 0x0040DEEFu, 0x0042F0A9u, 0x0040FF00u, 0x00411296u, 0x0044291Eu, 0x00423925u, 0x00404123u,
+    0x003F4616u, 0x003C4863u, 0x003D4514u, 0x003A3D29u, 0x003C32FFu, 0x004021F0u, 0x004010D7u, 0x0043FCF1u,
+    0x0042EC57u, 0x0040DC32u, 0x0041C99Bu, 0x003EBF07u, 0x003CBA5Cu, 0x003CB996u, 0x003CBB06u, 0x0039C287u,
+    0x003ED074u, 0x0040DE39u, 0x0041EF04u, 0x004200EEu, 0x00421481u, 0x004225F9u, 0x004132C7u, 0x003E3FD7u,
+    0x003D46D3u, 0x003D4733u, 0x00394506u, 0x00393D94u, 0x003E3087u, 0x003E22FEu, 0x00421114u, 0x00000000u,
+    0x0057FD7Cu, 0x0051BFF0u, 0x0051262Du, 0x0051E599u, 0x004D931Cu, 0x00502A39u, 0x00495071u, 0x004CAD11u,
+    0x004CE922u, 0x00487B32u, 0x004EE777u, 0x004392FDu, 0x004A48F4u, 0x00454AE3u, 0x004790A9u, 0x0046E559u,
+    0x00447160u, 0x0049DCECu, 0x0043A36Cu, 0x00495A1Au, 0x00473044u, 0x00478980u, 0x004B0724u, 0x00447039u,
+    0x004ABCF0u, 0x0042AAD7u, 0x00456883u, 0x004724B3u, 0x00458C99u, 0x00481C52u, 0x00436236u, 0x0049B0D8u,
+    0x0046C484u, 0x00476ED1u, 0x00490775u, 0x00428FD5u, 0x004939A1u, 0x00415817u, 0x00459E03u, 0x0045D471u,
+    0x004570D0u, 0x0047EDE7u, 0x0042998Cu, 0x004648F4u, 0x004443DDu, 0x004492FDu, 0x0049F2EEu, 0x00446E0Eu,
+    0x0047D7DEu, 0x003FA63Eu, 0x004658C9u, 0x00462EA5u, 0x00458EB5u, 0x00480A09u, 0x00406792u, 0x0046C1DCu,
+    0x0043B583u, 0x004463CFu, 0x00481496u, 0x00428DC3u, 0x00472071u, 0x003F6022u, 0x0047ADC1u, 0x0046CAB0u,
+    0x0044709Au, 0x0047FEAEu, 0x004393D3u, 0x00493C84u, 0x004151F3u, 0x00449E5Eu, 0x0048E8E5u, 0x00000000u,
+    0x005106E2u, 0x0050F2E7u, 0x004B46C2u, 0x004AAC54u, 0x004753D6u, 0x0046AA4Eu, 0x00453259u, 0x0049FEFDu,
+    0x0049D2FCu, 0x00485B85u, 0x004683D4u, 0x00456FBAu, 0x0044A7ECu, 0x00453C0Du, 0x004BFC40u, 0x004ADB95u,
+    0x00474FAFu, 0x0049968Cu, 0x00426C9Cu, 0x0042A009u, 0x00453839u, 0x0049FA1Du, 0x0049D4DDu, 0x0049544Bu,
+    0x00469B2Fu, 0x0045634Eu, 0x0044AB57u, 0x00473460u, 0x0049FC45u, 0x0049D06Cu, 0x00475362u, 0x00449658u,
+    0x004566A6u, 0x0042AF39u, 0x00472932u, 0x004A05C1u, 0x004ACC8Fu, 0x004751E5u, 0x00459AA7u, 0x00426432u,
+    0x0042AEF0u, 0x004727F8u, 0x00490B1Eu, 0x0047C8B2u, 0x004655BCu, 0x00439B66u, 0x00445CC8u, 0x0044B8C2u,
+    0x004720C9u, 0x00470AD5u, 0x0048C833u, 0x00455498u, 0x00439B07u, 0x00435C7Au, 0x0044BBEFu, 0x00451D75u,
+    0x0048147Eu, 0x0048C5A6u, 0x004657C6u, 0x00439BA3u, 0x00405AF6u, 0x0044BF9Eu, 0x004815B9u, 0x004819D5u,
+    0x0046BCFFu, 0x00445CADu, 0x004496F4u, 0x00415B72u, 0x00000000u, 0x00512E10u, 0x004F4980u, 0x004D4441u,
+    0x004F2B43u, 0x004CE3EAu, 0x004997D3u, 0x00499853u, 0x004DBD1Fu, 0x004C04B3u, 0x00475461u, 0x00495D02u,
+    0x004B587Bu, 0x004D21B2u, 0x0044CAE3u, 0x0043A5C1u, 0x004996C5u, 0x004BC5BAu, 0x00470E55u, 0x00464B9Bu,
+    0x00466C1Bu, 0x004955A8u, 0x004A14D6u, 0x0049D020u, 0x00459FBEu, 0x00499E3Eu, 0x004BC619u, 0x004816CAu,
+    0x00434B11u, 0x00456154u, 0x00485574u, 0x00490DBBu, 0x0046D006u, 0x0043A139u, 0x00459D77u, 0x0049CFADu,
+    0x00491013u, 0x00425210u, 0x0046615Eu, 0x00494B82u, 0x0049118Fu, 0x0045C871u, 0x0045A7D7u, 0x0045A445u,
+    0x0047D3DEu, 0x0045187Cu, 0x00434AC8u, 0x00435DC6u, 0x0048433Au, 0x00480EFDu, 0x0044CABBu, 0x0044A2CFu,
+    0x0047A6BEu, 0x0047D499u, 0x0046182Du, 0x00414CDAu, 0x00456053u, 0x00464718u, 0x0048075Bu, 0x0044C793u,
+    0x0045A3E7u, 0x0045A9D3u, 0x0047D7F6u, 0x00481A21u, 0x00414F36u, 0x00455E40u, 0x004643EDu, 0x004907F7u,
+    0x0046C855u, 0x00429FA8u, 0x0047B3CDu, 0x00000000u, 0x0049FB19u, 0x0049A16Du, 0x0048FD54u, 0x004C60A4u,
+    0x004C1B00u, 0x004A9046u, 0x0047C82Au, 0x004B62BBu, 0x004C3D96u, 0x004CA1BDu, 0x004A9FCDu, 0x004A4A01u,
+    0x00455694u, 0x004EB76Bu, 0x00499473u, 0x004B2B1Au, 0x00486770u, 0x004DD32Du, 0x00488D34u, 0x004C0F27u,
+    0x004A6B08u, 0x004BF8CFu, 0x00498AEDu, 0x004DF3F8u, 0x00496ACBu, 0x004A1DFFu, 0x004A957Eu, 0x004CD72Bu,
+    0x00496330u, 0x00463C9Bu, 0x0049A39Au, 0x0046BB5Eu, 0x004B5488u, 0x00455318u, 0x004ABC7Au, 0x0045AA18u,
+    0x004C403Cu, 0x00475F8Bu, 0x004BD8F6u, 0x0045A231u, 0x004D24DEu, 0x00456747u, 0x004BF1A6u, 0x00469ADEu,
+    0x0049FF0Cu, 0x004865FFu, 0x004B0CA1u, 0x00479A07u, 0x0048E5F1u, 0x00476153u, 0x004927CEu, 0x0047A9E9u,
+    0x0047CCA8u, 0x0048535Au, 0x00453DAAu, 0x004AB5AAu, 0x0045B524u, 0x00493CFDu, 0x0044540Eu, 0x004BCAE4u,
+    0x0047A891u, 0x004B2A7Au, 0x00455F5Bu, 0x004AE734u, 0x00459ADFu, 0x00490EB9u, 0x00476389u, 0x00000000u,
+    0x0048D972u, 0x00483294u, 0x004CF94Cu, 0x004DB9E6u, 0x004B5F5Eu, 0x004BCD9Fu, 0x004ED50Eu, 0x004D7019u,
+    0x0049A010u, 0x004D1860u, 0x004F4E7Du, 0x004B8EBEu, 0x0047556Bu, 0x00501312u, 0x004D974Fu, 0x004870E8u,
+    0x004CC787u, 0x004DD187u, 0x004B6D41u, 0x00489A3Eu, 0x004F1469u, 0x004E523Cu, 0x004B88E4u, 0x00494DE8u,
+    0x004E0D52u, 0x004C989Du, 0x00496D86u, 0x004CCFC9u, 0x004CD03Au, 0x0049690Bu, 0x0048A330u, 0x004C0FA5u,
+    0x004C50E7u, 0x00499364u, 0x00484655u, 0x004D14CFu, 0x004CA78Au, 0x00486706u, 0x004BD727u, 0x004CC955u,
+    0x00496717u, 0x0048AC82u, 0x004C069Au, 0x004A4C35u, 0x00479D2Eu, 0x00463F21u, 0x004A1597u, 0x004BA18Du,
+    0x00465D11u, 0x0049DD10u, 0x0049D01Eu, 0x00476071u, 0x0046B14Du, 0x004B03D3u, 0x004A4789u, 0x00469ECDu,
+    0x004836D0u, 0x004A1A92u, 0x004BA6C9u, 0x00485E85u, 0x004AE4C2u, 0x004BC2E8u, 0x00486825u, 0x0047B61Au,
+    0x004BFAE6u, 0x004A550Au, 0x00499D67u, 0x00000000u, 0x004CC1AFu, 0x004C8A3Au, 0x0047AE34u, 0x004CD993u,
+    0x004C0E66u, 0x004E4BD2u, 0x004D65F6u, 0x00496F3Fu, 0x00495371u, 0x004D1E83u, 0x004FDA5Bu, 0x004FAF12u,
+    0x004B980Bu, 0x004994C4u, 0x0049B6A5u, 0x004CEA7Fu, 0x004D2465u, 0x004E50D7u, 0x004C6E13u, 0x00496164u,
+    0x004840B4u, 0x004E0DC4u, 0x004ECA79u, 0x004DA2A6u, 0x004A9AB8u, 0x0049A146u, 0x0049C7BFu, 0x004CF845u,
+    0x004D2EC3u, 0x004C55D3u, 0x004961F0u, 0x004A5C3Du, 0x00493344u, 0x004DFC1Bu, 0x004DCE00u, 0x004BA5FCu,
+    0x004999F6u, 0x0048AB37u, 0x004BD603u, 0x004D0A2Bu, 0x004D3790u, 0x004C5346u, 0x00495DEBu, 0x00474EDDu,
+    0x004A24F4u, 0x004AF6B9u, 0x004CC903u, 0x0049A5EFu, 0x0048A03Du, 0x0048B860u, 0x004AE17Bu, 0x004B11F3u,
+    0x004C3BF6u, 0x0049581Fu, 0x00475EB6u, 0x00464518u, 0x004A1B22u, 0x004CE420u, 0x004CBDC8u, 0x004AA14Fu,
+    0x0047A271u, 0x0046BED1u, 0x004BEC22u, 0x004B1D08u, 0x004A4988u, 0x004A5EEEu, 0x00475907u, 0x00483D75u,
+    0x004B1572u, 0x00000000u, 0x00483E15u, 0x004ABDF9u, 0x004F0C9Au, 0x00512B2Cu, 0x0050A433u, 0x004E7785u,
+    0x004E9637u, 0x004C4D5Bu, 0x004FE14Cu, 0x0051DA6Eu, 0x004E566Du, 0x004D907Fu, 0x004E756Du, 0x004BACC5u,
+    0x004F2209u, 0x00512127u, 0x004FA75Au, 0x004C7066u, 0x004C8D48u, 0x004B57F9u, 0x004CD511u, 0x0050E29Bu,
+    0x00504DF7u, 0x004E8EE3u, 0x004C6A7Cu, 0x004BA697u, 0x004E2352u, 0x004E1265u, 0x004FBB0Eu, 0x004D69CFu,
+    0x004B990Du, 0x004A5090u, 0x004BD40Du, 0x0050EBE5u, 0x004E3BFCu, 0x004EA39Bu, 0x004D6A96u, 0x0049A960u,
+    0x004C2A41u, 0x004F1161u, 0x004DC288u, 0x004D5D38u, 0x004BA23Fu, 0x00494C53u, 0x004DDB73u, 0x004DF79Fu,
+    0x004E3BCBu, 0x004DAE0Cu, 0x004A5DF8u, 0x0049B244u, 0x004A2BC4u, 0x004D0930u, 0x004CCB9Du, 0x004C50A5u,
+    0x004BA6B9u, 0x004A51A1u, 0x0049D172u, 0x004CFF65u, 0x004D2B6Du, 0x004CAE63u, 0x004B5BDAu, 0x0049ACB7u,
+    0x00492CF2u, 0x004D04B3u, 0x004DD460u, 0x004B50BDu, 0x004AA20Fu, 0x0048545Du, 0x0049D2BEu, 0x004EFD31u,
+    0x00000000u, 0x004DB38Au, 0x004DD413u, 0x00502321u, 0x00517985u, 0x004D647Fu, 0x0051FD17u, 0x0050A009u,
+    0x005098C9u, 0x004EBF22u, 0x0051212Eu, 0x004F748Du, 0x004F67E3u, 0x005012EBu, 0x0051A803u, 0x004F8EA8u,
+    0x004DBEE0u, 0x00522854u, 0x005070B3u, 0x004F641Au, 0x004F135Cu, 0x0051B86Cu, 0x00509320u, 0x004EB9C6u,
+    0x00511C9Fu, 0x004E6358u, 0x004C6582u, 0x004F172Eu, 0x0050BDEFu, 0x004D9CFCu, 0x004BBD1Eu, 0x00501618u,
+    0x00505AE4u, 0x004E5D80u, 0x004E199Du, 0x004EC83Eu, 0x004C9F0Du, 0x004BB664u, 0x00511464u, 0x004D59D4u,
+    0x004D60C7u, 0x004C1FEFu, 0x0050C656u, 0x004BA2ECu, 0x004BBDB1u, 0x00500BB6u, 0x004C5259u, 0x004C55E4u,
+    0x004B22F6u, 0x004DD3F8u, 0x004DA58Bu, 0x004BB688u, 0x004F0756u, 0x004E4B71u, 0x004A57AAu, 0x004D244Au,
+    0x004ED12Eu, 0x004C9FFCu, 0x004BBBD9u, 0x004E011Bu, 0x004C4A85u, 0x004C5994u, 0x004A28D4u, 0x004FD3F7u,
+    0x004DAB5Du, 0x004BB982u, 0x004DF8EBu, 0x004D4773u, 0x004C5B28u, 0x00000000u, 0x0051DFCFu, 0x004E5394u,
+    0x0050492Cu, 0x004DBE0Fu, 0x0050A8A9u, 0x004F2828u, 0x004F6EF5u, 0x0051EC33u, 0x004E9442u, 0x0051F6E2u,
+    0x004E6EADu, 0x00512110u, 0x0050A390u, 0x0050C801u, 0x004E5090u, 0x00505543u, 0x004DC6DEu, 0x0051A7F2u,
+    0x004E29B9u, 0x0050609Cu, 0x004FF24Du, 0x0050959Cu, 0x0050EC43u, 0x004C6548u, 0x004F2780u, 0x004EA764u,
+    0x004FC32Du, 0x004C4112u, 0x004F4890u, 0x004CCE53u, 0x004DA94Eu, 0x004D1A89u, 0x004F6337u, 0x004F025Bu,
+    0x004CA8DDu, 0x0051E06Eu, 0x004E56ABu, 0x004F3235u, 0x004DB396u, 0x004FB7AFu, 0x004A3743u, 0x004E46DDu,
+    0x004CDE70u, 0x004DAF71u, 0x004E0A77u, 0x004B59E6u, 0x004E0A36u, 0x004BA8A5u, 0x004FDE64u, 0x004B4946u,
+    0x004C2FEAu, 0x0049C6D6u, 0x004EBA13u, 0x004B2E2Au, 0x004B5096u, 0x004AE75Fu, 0x004DB1C5u, 0x004EFEBCu,
+    0x004C57ADu, 0x004E1488u, 0x004BB4E1u, 0x004DD8FEu, 0x004D484Bu, 0x004D39A6u, 0x004CD19Au, 0x004DB0E4u,
+    0x004E1C9Cu, 0x004B4DF1u, 0x00000000u, 0x005430EAu, 0x0051EE2Bu, 0x005005F8u, 0x0051FC87u, 0x0051079Au,
+    0x00510C6Fu, 0x0051F146u, 0x005118C0u, 0x004ED6DAu, 0x004E307Cu, 0x004DD38Du, 0x004E3448u, 0x004FC365u,
+    0x004E4336u, 0x004FB5A7u, 0x00504B87u, 0x0050AB02u, 0x004E5367u, 0x004EB108u, 0x004F5AEBu, 0x004EAA8Fu,
+    0x004E6015u, 0x004DA225u, 0x004D538Bu, 0x0050AB6Cu, 0x004F5D2Cu, 0x0050A79Eu, 0x004E51C9u, 0x004EAC51u,
+    0x00504CAEu, 0x004DAFBFu, 0x004F4796u, 0x004EBA30u, 0x004E4210u, 0x004EC189u, 0x005035D1u, 0x004FC89Au,
+    0x004F3209u, 0x004DDF1Du, 0x004E22A8u, 0x004EE769u, 0x004F173Au, 0x0050EEBAu, 0x004E0691u, 0x004EFBADu,
+    0x004BFA55u, 0x004E06D4u, 0x004AEF86u, 0x004A16E4u, 0x004BEAA6u, 0x004C1858u, 0x0049DC66u, 0x004B227Cu,
+    0x0049D239u, 0x00492AD5u, 0x004BD17Du, 0x00493568u, 0x0049C994u, 0x004B3D3Eu, 0x004CC4AFu, 0x004A420Cu,
+    0x004ABA8Du, 0x004A4248u, 0x004BBA5Au, 0x004B45D4u, 0x004BB3D3u, 0x004D4C8Eu, 0x004DBBCEu, 0x00000000u,
+    0x0052485Bu, 0x0055C94Au, 0x00529F48u, 0x005360FFu, 0x00502B14u, 0x00549D75u, 0x00530C6Au, 0x00526F5Du,
+    0x0055C884u, 0x00529EA7u, 0x00535162u, 0x004F3505u, 0x005192EAu, 0x0052FAAEu, 0x0052692Cu, 0x0053D81Bu,
+    0x0051ACC4u, 0x00534DA9u, 0x00503F5Du, 0x00529AC0u, 0x0050E772u, 0x00505A48u, 0x0053E5EDu, 0x004FAD14u,
+    0x00513963u, 0x004E404Eu, 0x0050AC63u, 0x004FD6A0u, 0x0051586Du, 0x00510082u, 0x0050ABB1u, 0x00522622u,
+    0x004D44CFu, 0x004FC794u, 0x004FD98Au, 0x004F4E05u, 0x005009A4u, 0x004FAFA6u, 0x00500EF6u, 0x004D3F47u,
+    0x0050D0D1u, 0x004CCEAFu, 0x004D3CF1u, 0x004C1DA7u, 0x004CC154u, 0x004E0472u, 0x004C4035u, 0x004FE33Du,
+    0x004BCAB5u, 0x004D31ECu, 0x004C1DFBu, 0x004DCC68u, 0x004BFB37u, 0x004C4006u, 0x004CF247u, 0x004AC881u,
+    0x004D25D5u, 0x00482824u, 0x004DCC00u, 0x004BED76u, 0x004B407Eu, 0x004CFDC0u, 0x004BC7BFu, 0x004D1AA6u,
+    0x00492AF1u, 0x004BD3C0u, 0x004BDFEAu, 0x004B1EBFu, 0x00000000u, 0x00548BF8u, 0x0053F8E2u, 0x005043CCu,
+    0x004D315Eu, 0x0050E9E6u, 0x004FAD5Eu, 0x004DD4FCu, 0x0050334Du, 0x005154ADu, 0x0052FF91u, 0x0052AB2Bu,
+    0x004EC1A6u, 0x00511E66u, 0x004F4EA7u, 0x004E202Bu, 0x0051C243u, 0x0050B5F0u, 0x00520862u, 0x004F515Cu,
+    0x0050314Cu, 0x0052DED8u, 0x0051B633u, 0x004FEA39u, 0x00503ECEu, 0x004F3E83u, 0x0050F6EEu, 0x0050BAF4u,
+    0x004FD3E8u, 0x00502371u, 0x004F4900u, 0x004E1DDAu, 0x0050CCCDu, 0x004EB8B0u, 0x00510B2Cu, 0x004F49B8u,
+    0x004D3058u, 0x0050DA84u, 0x004FBED7u, 0x004EEF5Au, 0x004F32D1u, 0x004D3AE1u, 0x0050F548u, 0x0050C353u,
+    0x004DDC1Du, 0x004F2428u, 0x004D454Fu, 0x004B14CDu, 0x004FCF8Cu, 0x004CC806u, 0x00500D2Du, 0x004D3E71u,
+    0x004C2A97u, 0x004FD832u, 0x004DC0D1u, 0x004DF535u, 0x004E3BA6u, 0x004D3C1Du, 0x004FF3A4u, 0x004EB68Eu,
+    0x004BD683u, 0x004E2214u, 0x004D3DB3u, 0x004D09BAu, 0x004EC3FFu, 0x004FC675u, 0x004E0B91u, 0x004E3D70u,
+    0x004C2666u, 0x004A2F9Cu,
+};
+
+/* ---- the tape heads: each reads one recording, as POCKET's XYLO and the flute do ---- */
+typedef struct { float fr, s0, s1, env, dc; uint16_t pos, grp; int16_t pred; uint8_t idx, byte, z, on, g[3]; } XHead;   /* on: 1 playing,
+                                                                2 round its loop; dc: struck again while sounding - where it was, gone in a ms
+                                                                (no click); grp, g: the tape's last 4 base64 letters read, as their 3 bytes
+                                                                (the FM-1 reads its flash slowly: a third as often) */
+enum { XH_MAL, XH_MALF, XH_CH0, XH_CH1, XH_CH2, XH_ST, XH_RV, XH_RG, XH_XY, XH_N };
+static XHead g_xh[MAX_NOTES][XH_N];
+static int16_t g_xrb[MAX_NOTES][66];         /* REVERSE: the piece of XYLO's recording it is reading backwards */
+static uint32_t g_xh_t0[MAX_NOTES];          /* whose they are (the note's start), and */
+static uint8_t g_xh_ok[MAX_NOTES];           /* ... whether they are (a note moved between banks: not) */
+static uint8_t g_xh_rs[MAX_NOTES];           /* SAMPLES: its voices to strike again now (bits: the SWEEPER's steps, a voice lit on held notes) */
+#define XH_RS_STRUCK ((uint8_t)(LAYER_BIT(VN_MALLET) | LAYER_BIT(VN_STUTTER) | LAYER_BIT(VN_REVERSE) | LAYER_BIT(VN_RING) | LAYER_BIT(VN_XYLO)))
+static float g_xy_bd[XY_NZONES - 1u];        /* XYLO: between its recordings (Hz) */
+static float g_xy_bd9[XY_NZONES / 2u - 1u];  /* ... between every other one */
+static float g_mf_bd[MF_NZONES], g_mf_rk[MF_NZONES];   /* the flute: each tape's top (Hz); its speed for 1 Hz */
+static int g_xh_init = 0;
+static void xh_tables(void) {
+    for (uint32_t i = 0u; i + 1u < XY_NZONES; i++) g_xy_bd[i] = sqrtf(XY_ZONE[i].hz * XY_ZONE[i + 1u].hz);
+    for (uint32_t i = 0u; i + 1u < XY_NZONES / 2u; i++) g_xy_bd9[i] = sqrtf(XY_ZONE[2u * i].hz * XY_ZONE[2u * i + 2u].hz);
+    for (uint32_t i = 0u; i < MF_NZONES; i++) {
+        g_mf_bd[i] = 440.0f * exp2f(((float)MF_ZONE[i].hi + 0.5f - 69.0f) * (1.0f / 12.0f));
+        g_mf_rk[i] = 0.25f * MF_TUNE[i] / (440.0f * exp2f(((float)MF_ZONE[i].root - 69.0f) * (1.0f / 12.0f)));
+    }
+    g_xh_init = 1;
+}
+/* XYLO's recordings, copied into RAM at power-on as bytes: no slow flash read, no base64 to undo, each sample (40 KB) */
+static uint8_t g_xy_ram[XY_BYTES];
+static void xy_to_ram(void) {                 /* (after the base64 table: init_mel_flute) */
+    for (uint32_t g = 0u; g * 3u < XY_BYTES; g++) {
+        const char *c = &XY_B64[g * 4u];
+        uint32_t v = ((uint32_t)g_b64_val[c[0] & 127] << 18) | ((uint32_t)g_b64_val[c[1] & 127] << 12) |
+                     ((uint32_t)g_b64_val[c[2] & 127] << 6) | (uint32_t)g_b64_val[c[3] & 127];
+        for (uint32_t k = 0u; k < 3u && g * 3u + k < XY_BYTES; k++) g_xy_ram[g * 3u + k] = (uint8_t)(v >> (16u - 8u * k));
+    }
+}
+static inline uint32_t xh_tb(XHead *h, const char *tape, uint32_t b) {   /* a head's tape byte b (its group read once) */
+    uint32_t grp = b / 3u;
+    if (grp != h->grp) {
+        const char *c = &tape[grp * 4u];
+        uint32_t v = ((uint32_t)g_b64_val[c[0] & 127] << 18) | ((uint32_t)g_b64_val[c[1] & 127] << 12) |
+                     ((uint32_t)g_b64_val[c[2] & 127] << 6) | (uint32_t)g_b64_val[c[3] & 127];
+        h->g[0] = (uint8_t)(v >> 16); h->g[1] = (uint8_t)(v >> 8); h->g[2] = (uint8_t)v;
+        h->grp = (uint16_t)grp;
+    }
+    return h->g[b - grp * 3u];
+}
+static inline int32_t ima_step(int32_t *pred, uint8_t *idx, uint32_t code) {
+    int32_t st = IMA_STEP_TAB[*idx], vd = st >> 3;
+    if (code & 4u) vd += st;
+    if (code & 2u) vd += st >> 1;
+    if (code & 1u) vd += st >> 2;
+    int32_t p = *pred + ((code & 8u) ? -vd : vd);
+    *pred = p > 32767 ? 32767 : (p < -32768 ? -32768 : p);
+    int32_t ix = (int32_t)*idx + IMA_IDX_TAB[code & 7u];
+    *idx = (uint8_t)(ix < 0 ? 0 : (ix > 88 ? 88 : ix));
+    return *pred;
+}
+static float xh_xnext(XHead *h) {             /* XYLO: the next sample, into the loop at the end */
+    const xy_zone_t *z = &XY_ZONE[h->z];
+    uint32_t code;
+    if ((h->pos & 1u) == 0u) { h->byte = g_xy_ram[z->off + ((uint32_t)h->pos >> 1)]; code = h->byte & 15u; }
+    else code = (uint32_t)h->byte >> 4;
+    int32_t pr = h->pred; uint8_t ix = h->idx;
+    ima_step(&pr, &ix, code);
+    h->pred = (int16_t)pr; h->idx = ix;
+    float out = (float)pr * (1.0f / 32768.0f);
+    if ((uint32_t)++h->pos >= z->ls + z->len) {
+        h->pos = (uint16_t)z->ls; h->pred = z->pred; h->idx = z->idx; h->on |= 2u;
+        if (z->ls & 1u) h->byte = g_xy_ram[z->off + (z->ls >> 1)];
+    }
+    return out;
+}
+static float xh_fnext(XHead *h) {             /* the flute: the next sample, round its loop at the end */
+    const mf_zone_t *z = &MF_ZONE[h->z];
+    uint32_t code;
+    if ((h->pos & 1u) == 0u) { h->byte = (uint8_t)xh_tb(h, MF_B64, z->off + ((uint32_t)h->pos >> 1)); code = h->byte & 15u; }
+    else code = (uint32_t)h->byte >> 4;
+    int32_t pr = h->pred; uint8_t ix = h->idx;
+    ima_step(&pr, &ix, code);
+    h->pred = (int16_t)pr; h->idx = ix;
+    float out = (float)pr * (1.0f / 32768.0f);
+    if ((uint32_t)++h->pos >= z->n) {
+        uint32_t ck = MF_CKS[z->ck + z->ls / MF_CK];
+        h->pos = (uint16_t)z->ls; h->pred = (int16_t)(ck & 0xFFFFu); h->idx = (uint8_t)(ck >> 16);
+    }
+    return out;
+}
+static inline int xy_zone_f(float f) {           /* (RING, MALLET, BRRR: every other recording - the 9 they had) */
+    int zi = 0;
+    while (zi < (int)(XY_NZONES / 2u) - 1 && f > g_xy_bd9[zi]) zi++;
+    return 2 * zi;
+}
+static inline int xy_zone18(float f) {           /* (XYLO: the nearest of all 18) */
+    int zi = 0;
+    while (zi < (int)XY_NZONES - 1 && f > g_xy_bd[zi]) zi++;
+    return zi;
+}
+/* round robin: this hit's recording (its turn, ctr: each note's), and its level (as loud as the note's own) */
+static int xy_rr_pick(float f, uint8_t *ctr, float *lvl) {
+    int lo = 0, hi = 127;
+    while (lo < hi) { int md = (lo + hi) >> 1; if (f > g_xy_mbd[md]) lo = md + 1; else hi = md; }
+    int t = ctr[lo];
+#ifndef XY_NO_RR
+    ctr[lo] = (uint8_t)(t + 1 >= g_xy_rrn[lo] ? 0 : t + 1);
+#else
+    t = 0;
+#endif
+    *lvl = t ? g_xy_rrg[lo][t] : 1.0f;
+    return t ? g_xy_rrz[lo][t] : xy_zone18(f);
+}
+static inline int mf_zone_f(float f) {
+    int zi = 0;
+    while (zi < (int)MF_NZONES - 1 && f > g_mf_bd[zi]) zi++;
+    return zi;
+}
+static void xh_strike(XHead *h, int zone) {   /* from the start of its recording */
+    h->z = (uint8_t)zone; h->pos = 0u; h->pred = 0; h->idx = 0; h->on = 1u;
+    h->fr = 0.0f; h->s0 = h->s1 = 0.0f; h->env = 1.0f; h->grp = 0xFFFFu;
+}
+static int g_xy_frz = 0;                      /* 1: HOLD's freeze - the recording's fade paused where it is (SAMPLES) */
+static inline float xh_xylo_r(XHead *h, float r) {        /* XYLO at r tape samples a sample (its decay round the loop) */
+    float dc = 0.0f;
+    if (h->dc != 0.0f) { dc = h->dc; h->dc *= 0.97f; if (h->dc < 1e-5f && h->dc > -1e-5f) h->dc = 0.0f; }
+    if (!(h->on & 1u)) return dc;
+    h->fr += r;
+    while (h->fr >= 1.0f) { h->fr -= 1.0f; h->s0 = h->s1; h->s1 = xh_xnext(h); }
+    if ((h->on & 2u) && !g_xy_frz) {
+        h->env *= g_xy_dk[h->z];
+        if (h->env < 0.0005f) { h->on = 0u; return 0.0f; }
+    }
+    return (h->s0 + (h->s1 - h->s0) * h->fr) * XY_ZONE[h->z].gain * h->env + dc;
+}
+static inline float xh_xylo_k(XHead *h, const float *rz, float k) { return xh_xylo_r(h, rz[h->z] * k); }   /* (k x its pitch;
+                                                               rz: tape samples a sample, each recording) */
+static inline float xh_xylo(XHead *h, const float *rz) { return xh_xylo_k(h, rz, 1.0f); }
+static inline float xh_flute(XHead *h, float r) {
+    float dc = 0.0f;
+    if (h->dc != 0.0f) { dc = h->dc; h->dc *= 0.97f; if (h->dc < 1e-5f && h->dc > -1e-5f) h->dc = 0.0f; }
+    if (!(h->on & 1u)) return dc;
+    h->fr += r;
+    while (h->fr >= 1.0f) { h->fr -= 1.0f; h->s0 = h->s1; h->s1 = xh_fnext(h); }
+    return h->s0 + (h->s1 - h->s0) * h->fr + dc;
+}
+static void xr_load(int ni, int zone, int c) {           /* REVERSE: the piece c (64 samples, and one on) decoded */
+    uint32_t ck = XYR_CK[XYR_BASE[zone] + (uint32_t)c];
+    XHead t;
+    t.z = (uint8_t)zone; t.pos = (uint16_t)(c * 64); t.pred = (int16_t)(ck & 0xFFFFu); t.idx = (uint8_t)(ck >> 16); t.on = 1u; t.grp = 0xFFFFu; t.dc = 0.0f;
+    if (t.pos & 1u) t.byte = g_xy_ram[XY_ZONE[zone].off + ((uint32_t)t.pos >> 1)];
+    for (int i = 0; i < 65; i++) g_xrb[ni][i] = (int16_t)(xh_xnext(&t) * 32767.0f);
+}
+
+static float g_mb_tph[MAX_NOTES];             /* M.BOX: its tine overtone's phase, each note */
+
 static void pp_trigger(int v, int note, int gate_len) {
     PPVoice *p = &g_ppv[v];
     p->note = note;
     p->tinc = pp_freq_inc(note);
-    if (g_pp_mode != PP_GLIDER || p->env < 0.01f) p->inc = p->tinc;
+    p->inc = p->tinc;
     p->gate = 1;
     p->gate_left = gate_len;
-    /* each step strikes afresh - from wherever the last one's level is, so a
-     * note still ringing isn't cut to silence mid-wave (that was the pop) */
-    p->dk = 0;
+    p->age = ++g_pp_clock;
+    p->seed = p->seed * 1664525u + 1013904223u + (uint32_t)note;   /* (as WAVES: each voice from its own place) */
+    p->p5 = (float)((p->seed >> 21) & 7u) * 0.125f;
+    p->p2 = (float)((p->seed >> 3) & 7u) * 0.125f;
+    p->flfo = (float)((p->seed >> 15) & 7u) * 0.125f;
+    p->fage = 0.0f;
 }
 
-/* the BUTTON: the next waveform, or the octave jump */
-static void pp_button(void) {
-    if (pp_is_fm(g_pp_mode)) g_pp_wave[g_pp_mode] ^= 1u;
-    else g_pp_wave[g_pp_mode] = (uint8_t)((g_pp_wave[g_pp_mode] + 1u) & 3u);
-}
+/* each voice's level, matched to the old PLAIN/VIBRATO (bank A's everyday setting on a chord); the waves as
+ * loud as each other (square loudest; sine, saw and triangle brought up to it) */
+static const float PK_GAIN[PK_NV] = { 0.427f, 0.355f, 0.522f, 0.474f, 0.40f, 0.540f, 0.665f, 0.609f };
 
-static inline float pp_wave(int w, float ph) {
-    switch (w) {
-    case 1: return ph < 0.5f ? 0.8f : -0.8f;                                     /* square */
-    case 2: return ph < 0.5f ? (4.0f * ph - 1.0f) : (3.0f - 4.0f * ph);          /* triangle */
-    case 3: return 2.0f * ph - 1.0f;                                             /* saw */
-    default: return fast_sin(ph);                                                /* sine */
-    }
-}
-
-/* each mode's level, matched to bank A's everyday setting (measured on a three-note chord) */
-static const float PP_LEVEL[PP_MODES] = { 0.351f, 0.410f, 0.767f, 0.489f, 0.358f, 0.758f, 0.596f };   /* (by loudness, to bank A's FLUTE+HARPSI+STRINGS+BASS on a chord) */
-
-/* and each waveform as loud as the others (measured: square loudest; sine,
- * saw and triangle brought up to it) */
-static const float PP_WAVE_GAIN[4] = { 1.202f, 1.000f, 1.471f, 1.334f };
-
+static void pk_arp_flute(int note, int gate);
 static void pp_render(float *bl, float *br, int n) {
     const float sr = (float)FM1_AUDIO_RATE;
-    /* a new mode or waveform while notes sound: fade out over 4 ms on the old
-     * one, switch in the silence, fade back in - no jump in the wave or level */
-    static int rm = -1, rw = 0;
-    static float duck = 1.0f;
-    int want_m = g_pp_mode, want_w = g_pp_wave[want_m];
-    int fading = 0;
-    if (rm < 0 || ((want_m != rm || want_w != rw) && duck <= 0.0f)) { rm = want_m; rw = want_w; }
-    else if (want_m != rm || want_w != rw) fading = 1;
-    const float dstep = 1.0f / (0.004f * sr);
-    int m = rm;
-    float p1 = g_pp_p1[m], p2 = g_pp_p2[m];
-    int w = rw;
-    int jump = pp_is_fm(m) ? 12 * rw : 0;
-    int arpish = (m == PP_ARP || m == PP_CASCADE || m == PP_FMARP || m == PP_SWEEPER);
-    float steps_s = 2.0f * powf(2.0f, p1 * 4.0f);                 /* 2 .. 32 steps a second */
-    float step_len = sr / steps_s;
-    float gate_frac = (m == PP_FMARP) ? 0.5f : (0.08f + 0.92f * p2);
-    int nheld = pp_count();
+    static float wl[PK_NV];                       /* each voice's level, sliding (lit or not: no click) */
+    int nl = 0;
+    for (int k = 0; k < PK_NV; k++) nl += (g_pk_lit >> k) & 1;
+    float norm = nl > 1 ? 1.0f / sqrtf((float)nl) : 1.0f;   /* (more lit: not much louder) */
+    float wt[PK_NV];
+    for (int k = 0; k < PK_NV; k++) wt[k] = ((g_pk_lit >> k) & 1u) ? PK_GAIN[k] * norm : 0.0f;
+    const float wk = 1.0f - expf(-1.0f / (0.005f * sr));
+    int arp = g_pk_arp;
 
-    /* the plain modes: a voice for each held note (or the newest, for the mono ones) */
-    if (!arpish) {
-        if (m == PP_GLIDER) {
-            int note = g_pp_nstack ? g_pp_stack[g_pp_nstack - 1] + jump : 0;
-            PPVoice *p = &g_ppv[0];
-            if (note) {
-                if (!p->gate || p->note != note) {
-                    p->note = note; p->tinc = pp_freq_inc(note);
-                    if (m != PP_GLIDER || !p->gate) p->inc = p->tinc;
-                    if (!p->gate) p->env = 0.0f;
-                }
-                p->gate = 1; p->gate_left = -1;
-            } else p->gate = 0;
-            for (int v = 1; v < PP_VOICES; v++) g_ppv[v].gate = 0;
-        } else {
-            for (int v = 0; v < PP_VOICES; v++) {
+    /* the keys: a voice for each held note (the newest g_pk_max) */
+    if (!arp) {
+        {
+            /* a voice for each held note (the newest g_pk_max) - any voice free, not the note's slot: a note let go
+             * rings on (XYLO: its whole decay) while the next takes another voice */
+            int ok[PP_VOICES];
+            for (int j = 0; j < PP_VOICES; j++) {
+                int newer = 0;
+                if (g_pp_held[j]) for (int u = 0; u < PP_VOICES; u++) if (g_pp_held[u] && g_pp_age[u] > g_pp_age[j]) newer++;
+                ok[j] = g_pp_held[j] && newer < g_pk_max;
+            }
+            for (int v = 0; v < PP_VOICES; v++) {          /* its note gone (or over the count): let go */
                 PPVoice *p = &g_ppv[v];
-                if (g_pp_held[v]) {
-                    if (!p->gate || p->note != g_pp_held[v]) { p->note = g_pp_held[v]; p->inc = p->tinc = pp_freq_inc(p->note); p->dk = 0; }
-                    p->gate = 1; p->gate_left = -1;
-                } else p->gate = 0;
+                int j = g_pp_vslot[v];
+                if (p->gate && (j < 0 || !ok[j] || g_pp_held[j] != p->note)) { p->gate = 0; g_pp_vslot[v] = -1; }
+                if (!p->gate) g_pp_vslot[v] = -1;
+            }
+            for (int j = 0; j < PP_VOICES; j++) {          /* a held note without a voice: the quietest free one */
+                if (!ok[j]) continue;
+                int has = 0;
+                for (int v = 0; v < PP_VOICES; v++) if (g_ppv[v].gate && g_pp_vslot[v] == j) has = 1;
+                if (has) continue;
+                int b = -1;
+                for (int v = 0; v < PP_VOICES && b < 0; v++)
+                    if (!g_ppv[v].gate && g_ppv[v].env == 0.0f) b = v;
+                if (b < 0) for (int v = 0; v < PP_VOICES; v++) if (!g_ppv[v].gate && (b < 0 || g_ppv[v].age < g_ppv[b].age)) b = v;
+                if (b < 0) continue;
+                pp_trigger(b, g_pp_held[j], -1);
+                g_pp_vslot[b] = j;
             }
         }
     }
 
-    float vib_rate = 0.5f * powf(2.0f, p1 * 5.0f);                 /* 0.5 .. 16 Hz */
-    float vib_depth = (m == PP_VIBRATO) ? p2 * p2 * 12.0f : (m == PP_GLIDER ? p2 * p2 * 2.0f : 0.0f);
-    if (m == PP_GLIDER) vib_rate = 5.5f;
-    float glide_k = 1.0f - expf(-1.0f / ((0.002f + p1 * p1 * 0.6f) * sr));
-    float fm_ratio = 2.0f;
-    float fm_index = (m == PP_FMARP) ? p2 * 8.0f : 0.0f;
-    /* PLAIN: K1 decay while held (0: holds like an organ), K2 tone (dark .. bright) */
-    float pl_dec = (m == PP_PLAIN && p1 > 0.02f) ? expf(-1.0f / ((4.0f * (1.0f - p1) * (1.0f - p1) + 0.06f) * sr)) : 1.0f;
-    float pl_lp = (m == PP_PLAIN) ? 1.0f - expf(-6.2831853f * (250.0f * powf(70.0f, p2)) / sr) : 1.0f;
+    for (int j = 0; j < PP_VOICES; j++) g_pp_rehit[j] = 0;   /* (seen) */
+    const float fm_ratio = 2.0f, fm_index = 3.2f;
     float atk = 1.0f / (0.003f * sr), rel = expf(-1.0f / (0.012f * sr));
-    int span = 1 + (int)(p2 * 3.0f + 0.5f);                          /* sweeper: 1 .. 4 octaves */
+    {                                                   /* no more voices working than the guard allows: the oldest let-go
+                                                           tails fade out fast */
+        int alive = 0;
+        for (int v = 0; v < PP_VOICES; v++) { PPVoice *p = &g_ppv[v]; p->xfast = 0; alive += p->gate || p->env > 0.0f; }
+        while (alive > g_pk_max) {
+            int o = -1;
+            for (int v = 0; v < PP_VOICES; v++) {
+                PPVoice *p = &g_ppv[v];
+                if (p->gate || p->xfast || !(p->env > 0.0f)) continue;
+                if (o < 0 || p->age < g_ppv[o].age) o = v;
+            }
+            if (o < 0) break;
+            g_ppv[o].xfast = 1; alive--;
+        }
+    }
+
+    /* 5TH+OCT, LUSH and FOLDS (as WAVES played them): each voice's table for the block - the most harmonics that stay
+     * under 9 kHz; FOLDS' place in its table moving with its wobble (4.8 Hz) and the note's time */
+    const int wv = wt[PK_FIFTH] > 0.0f || wl[PK_FIFTH] > 0.0005f || wt[PK_LUSH] > 0.0f || wl[PK_LUSH] > 0.0005f ||
+                   wt[PK_FOLDS] > 0.0f || wl[PK_FOLDS] > 0.0005f;
+    const int16_t *ela[PP_VOICES], *efa[PP_VOICES], *efb[PP_VOICES];
+    float esz[PP_VOICES], efw[PP_VOICES], efdw[PP_VOICES];
+    if (wv) {
+        const float blk_s = (float)n / sr;
+        for (int v = 0; v < PP_VOICES; v++) {
+            PPVoice *p = &g_ppv[v];
+            int lv = 0;
+            while (lv < 5 && (float)(64 >> lv) * p->inc * g_pb_cur[5] >= 0.204f) lv++;
+            esz[v] = (float)(256 >> lv);
+            ela[v] = &WTE_LUSH[WTE_LEVEL_OFF[lv]];
+            p->flfo += 4.8f * blk_s; if (p->flfo >= 1.0f) p->flfo -= 1.0f;
+            float pos = 0.35f + 0.25f * fast_sin(p->flfo) + 0.2f * e_clamp01(p->fage * 0.5f);
+            pos = e_clamp01(pos);
+            float fp = pos * 15.0f;
+            int fa = (int)fp; if (fa > 14) fa = 14;
+            efa[v] = &WTE_FOLD[fa][WTE_LEVEL_OFF[lv]];
+            efb[v] = &WTE_FOLD[fa + 1][WTE_LEVEL_OFF[lv]];
+            efw[v] = fp - (float)fa; efdw[v] = 0.0f;
+            if (p->gate || p->env > 0.0f) p->fage += blk_s;
+        }
+    }
+    const float ewl = WTE_LEVEL * (1.0f / 32768.0f);
+    const int flt_on = g_pk_flt < 0.995f;
+    const float flt_a = flt_on ? 1.0f - expf(-6.2831853f * 180.0f * powf(78.0f, g_pk_flt) / sr) : 1.0f;
+    if (!flt_on) { g_pk_lp_l = 0.0f; g_pk_lp_r = 0.0f; }
 
     for (int i = 0; i < n; i++) {
-        /* the pattern clock */
-        if (arpish && nheld) {
-            g_pp_acc += 1.0f;
-            if (g_pp_acc >= step_len) {
-                g_pp_acc = (g_pp_acc > 1.0e8f) ? 0.0f : g_pp_acc - step_len;
-                int gl = (int)(gate_frac * step_len);
-                if (m == PP_ARP || m == PP_FMARP) {
-                    /* two-octave arp: the held notes in the order pressed, then again an octave up */
-                    int k = 0;
-                    do { g_pp_arp_i = (g_pp_arp_i + 1) % PP_VOICES; if (!g_pp_arp_i) g_pp_arp_oct++; k++; }
-                    while (!g_pp_held[g_pp_arp_i] && k < PP_VOICES);
-                    if (g_pp_held[g_pp_arp_i]) pp_trigger(0, g_pp_held[g_pp_arp_i] + 12 * (g_pp_arp_oct & 1) + jump, gl);
-                } else if (m == PP_CASCADE) {
-                    /* octave cascade (Chris's shifter): every held note again, each in its own octave */
-                    int sh[PP_VOICES];
-                    g_pp_cs_l = (g_pp_cs_l + 1) & 3;
-                    if (++g_pp_cs_c2 > 2) g_pp_cs_c2 = 0;
-                    for (int v = 0; v < PP_VOICES; v++)
-                        sh[v] = g_pp_cs_c2 == 0 ? ((g_pp_cs_l + v) & 3) : (g_pp_cs_c2 == 1 ? ((g_pp_cs_l + ((v & 1) * 2)) & 3) : g_pp_cs_l);
-                    for (int v = 0; v < PP_VOICES; v++)
-                        if (g_pp_held[v]) pp_trigger(v, g_pp_held[v] + 12 - 12 * sh[v], gl);
-                    g_pp_rng = g_pp_rng * 1664525u + 1013904223u;          /* a few ms of looseness */
-                    g_pp_acc -= (float)((g_pp_rng >> 24) % 5u) * 0.001f * sr;
-                } else {
-                    /* harmonic sweeper: the held notes step down through the octaves */
-                    g_pp_sweep = (g_pp_sweep + 1) % span;
-                    for (int v = 0; v < PP_VOICES; v++) {
-                        PPVoice *p = &g_ppv[v];
-                        if (g_pp_held[v]) {
-                            p->note = g_pp_held[v];
-                            p->inc = p->tinc = pp_freq_inc(p->note) / (float)(1 << g_pp_sweep);
-                            if (!p->gate) p->env = 0.0f;
-                            p->gate = 1; p->gate_left = -1;
-                        } else p->gate = 0;
-                    }
-                }
-            }
-        } else if (arpish) {
-            for (int v = 0; v < PP_VOICES; v++) if (g_ppv[v].gate_left < 0) g_ppv[v].gate = 0;
-        }
-        g_pp_lfo += vib_rate / sr; if (g_pp_lfo >= 1.0f) g_pp_lfo -= 1.0f;
-        float vib = (vib_depth > 0.0f) ? powf(2.0f, vib_depth * fast_sin(g_pp_lfo) / 12.0f) : 1.0f;
+        for (int k = 0; k < PK_NV; k++) wl[k] += (wt[k] - wl[k]) * wk;
 
-        float y = 0.0f;
+        float y = 0.0f, el = 0.0f, er = 0.0f;
         for (int v = 0; v < PP_VOICES; v++) {
             PPVoice *p = &g_ppv[v];
             if (p->gate_left > 0 && --p->gate_left == 0) p->gate = 0;
-            if (p->gate) {
-                if (!p->dk) { p->env += atk; if (p->env >= 1.0f) { p->env = 1.0f; if (pl_dec < 1.0f) p->dk = 1; } }
-                else p->env *= pl_dec;                     /* PLAIN: fading while held */
+            if (p->gate) { p->env += atk; if (p->env > 1.0f) p->env = 1.0f; }
+            else {
+                p->env *= p->xfast ? 0.97f : rel; if (p->env < 0.0005f) p->env = 0.0f;
+                if (p->env == 0.0f) continue;
             }
-            else { p->env *= rel; if (p->env < 0.0005f) { p->env = 0.0f; continue; } }
-            if (m == PP_GLIDER) p->inc += (p->tinc - p->inc) * glide_k;
-            float inc = p->inc * vib;
-            float o;
-            if (fm_index > 0.0f) {                         /* FM: a sine bent by a sine */
-                p->mph += inc * fm_ratio; if (p->mph >= 1.0f) p->mph -= (float)(int)p->mph;
-                float ph = p->ph + fm_index * 0.159f * fast_sin(p->mph);
-                ph -= floorf(ph);
-                o = fast_sin(ph);
-            } else {
-                o = pp_wave(w, p->ph);
+            float inc = p->inc * g_pb_cur[5];   /* (PITCH BEND too) */
+            if (p->env > 0.0f) {
+                float o = 0.0f;
+                if (wl[PK_SINE] > 0.0f) o += wl[PK_SINE] * fast_sin(p->ph);
+                if (wl[PK_SQUARE] > 0.0f) o += wl[PK_SQUARE] * (p->ph < 0.5f ? 0.8f : -0.8f);
+                if (wl[PK_TRI] > 0.0f) o += wl[PK_TRI] * (p->ph < 0.5f ? (4.0f * p->ph - 1.0f) : (3.0f - 4.0f * p->ph));
+                if (wl[PK_SAW] > 0.0f) o += wl[PK_SAW] * (2.0f * p->ph - 1.0f);
+                if (wl[PK_FM] > 0.0f) {                    /* FM: a sine bent by a sine */
+                    p->mph += inc * fm_ratio; if (p->mph >= 1.0f) p->mph -= (float)(int)p->mph;
+                    float ph = p->ph + fm_index * 0.159f * fast_sin(p->mph);
+                    ph -= (float)(int)ph; if (ph < 0.0f) ph += 1.0f;   /* (floorf's, without the call) */
+                    o += wl[PK_FM] * fast_sin(ph);
+                }
+                y += o * p->env;
+                if (wv) {                                  /* WAVES' three: in stereo, past the lo-fi hold, as they played there */
+                    float ol = 0.0f, orr = 0.0f;
+                    if (wl[PK_FIFTH] > 0.0f) {             /* the note (a little), its fifth, its octave */
+                        p->p5 += 1.5f * inc; if (p->p5 >= 1.0f) p->p5 -= 1.0f;
+                        float p8 = 2.0f * p->ph; p8 -= (float)(int)p8;
+                        float f5 = wl[PK_FIFTH] * VE_G_FIFTH * (0.35f * fast_sin(p->ph) + 0.75f * fast_sin(p->p5) + 0.65f * fast_sin(p8));
+                        ol += f5 * g_pan_l[7]; orr += f5 * g_pan_r[7];   /* (its button's place) */
+                    }
+                    if (wl[PK_LUSH] > 0.0f) {              /* three saws: in tune, 8 cents up (left), 8 down (right) */
+                        p->p2 += inc * 1.00463f; if (p->p2 >= 1.0f) p->p2 -= 1.0f;
+                        p->p3 += inc * 0.99539f; if (p->p3 >= 1.0f) p->p3 -= 1.0f;
+                        const int16_t *A = ela[v];
+                        float sz = esz[v];
+                        float x1 = p->ph * sz, x2 = p->p2 * sz, x3 = p->p3 * sz;
+                        int i1 = (int)x1, i2 = (int)x2, i3 = (int)x3;
+                        float y1 = (float)A[i1] + (x1 - (float)i1) * (float)(A[i1 + 1] - A[i1]);
+                        float y2 = (float)A[i2] + (x2 - (float)i2) * (float)(A[i2 + 1] - A[i2]);
+                        float y3 = (float)A[i3] + (x3 - (float)i3) * (float)(A[i3 + 1] - A[i3]);
+                        float a = wl[PK_LUSH] * ewl * VE_G_LUSH;
+                        ol += a * (0.6f * y1 + 0.85f * y2 + 0.3f * y3);
+                        orr += a * (0.6f * y1 + 0.3f * y2 + 0.85f * y3);
+                    }
+                    if (wl[PK_FOLDS] > 0.0f) {             /* the wavefolder, wobbling */
+                        float x = p->ph * esz[v];
+                        int ix = (int)x; float tt = x - (float)ix;
+                        const int16_t *A = efa[v], *B = efb[v];
+                        float a = (float)A[ix] + tt * (float)(A[ix + 1] - A[ix]);
+                        float b2 = (float)B[ix] + tt * (float)(B[ix + 1] - B[ix]);
+                        float f = wl[PK_FOLDS] * ewl * VE_G_FOLDS * (a + efw[v] * (b2 - a));
+                        ol += f * g_pan_l[6]; orr += f * g_pan_r[6];
+                    }
+                    el += ol * p->env; er += orr * p->env;
+                }
             }
             p->ph += inc; if (p->ph >= 1.0f) p->ph -= (float)(int)p->ph;
-            y += o * p->env;
         }
-        if (m == PP_PLAIN) { static float lp = 0.0f; lp += pl_lp * (y - lp); y = flush_denormal(lp); }   /* TONE */
         /* its lo-fi edge: every other sample held */
         if ((g_pp_sh ^= 1) != 0) g_pp_hold_l = y;
-        if (fading) { duck -= dstep; if (duck < 0.0f) duck = 0.0f; }
-        else if (duck < 1.0f) { duck += dstep; if (duck > 1.0f) duck = 1.0f; }
-        float o = duck * g_pp_hold_l * 0.22f * g_pp_vol * PP_LEVEL[m] * (pp_is_fm(m) ? 1.0f : PP_WAVE_GAIN[w]);
-        bl[i] += o; br[i] += o;
+        float o = g_pp_hold_l * 0.22f * g_pp_vol;
+        float ol = o + el * g_pp_vol, orr = o + er * g_pp_vol;
+        if (flt_on) {                               /* K4: the filter (as the organ's FLT: one pole) */
+            g_pk_lp_l += flt_a * (ol - g_pk_lp_l); g_pk_lp_r += flt_a * (orr - g_pk_lp_r);
+            ol = g_pk_lp_l; orr = g_pk_lp_r;
+        }
+        bl[i] += ol; br[i] += orr;
     }
+    g_pk_lp_l = flush_denormal(g_pk_lp_l); g_pk_lp_r = flush_denormal(g_pk_lp_r);
+    (void)efdw;
+}
+/* the ARP's notes on POCKET: a voice each, the oldest making way */
+static void pk_arp_play(int note, int gate) {
+    if (note < 1 || note > 127) return;
+    if (gate > 0 && g_arp_gate >= 0.99f) gate += 2 * FM1_AUDIO_BLOCK;   /* (GATE all the way: into the next step - GLIDE slides) */
+    int v = 0;
+    {
+        int nv = g_pk_max;                              /* (the guard's count) */
+        for (v = 0; v < nv; v++) if (!g_ppv[v].gate && g_ppv[v].env == 0.0f) break;
+        if (v == nv) { v = 0; for (int i = 1; i < nv; i++) if (g_ppv[i].age < g_ppv[v].age) v = i; }
+    }
+    pp_trigger(v, note, gate);
+    pk_arp_flute(note, gate);                       /* (the flute plays the step too) */
+}
+static void pk_arp_all_go(void) {
+    if (!g_pk_arp) return;
+    for (int v = 0; v < PP_VOICES; v++) { g_ppv[v].gate = 0; g_ppv[v].gate_left = 0; }
 }
 
 
@@ -7431,7 +10641,8 @@ static inline float om_wave(const float *w, float pos) {
     float f = pos - (float)i, a = w[i], b = w[i + 1 < 100 ? i + 1 : 0];
     return a + (b - a) * f;
 }
-static inline float om_adv(float pos, float inc) { pos += inc; if (pos >= 100.0f) pos -= 100.0f; return pos; }   /* (inc < 100: the highest note's under 44 kHz) */
+static float g_pb_cur[6];
+static inline float om_adv(float pos, float inc) { pos += inc * g_pb_cur[5]; if (pos >= 100.0f) pos -= 100.0f; return pos; }   /* (PITCH BEND too) */   /* (inc < 100: the highest note's under 44 kHz) */
 static int om_fold(int pc, int lo) { return lo + (((pc - lo) % 12) + 12) % 12; }
 
 static void om_init(void) {
@@ -7536,12 +10747,18 @@ static void om_vnote(int n, int bank, uint32_t mask, float gain, int ring) {
         }
     }
     int sb = g_note_bank, sc = g_note_ch;
+    const int ffn = bank == OM_FF;                /* (the FARFISA: a bank A note, marked) */
+    if (ffn) bank = 0;
     g_note_bank = bank; g_note_ch = 0;            /* that bank's voices; never the OMNI keys again */
+    g_sh_flute_only = !(mask & ~LAYER_MEL);       /* (SHAPES: the flute's own string takes no turn) */
     note_on(n, 1);
+    g_sh_flute_only = 0;
     g_note_bank = sb; g_note_ch = sc;
     if (g_last_nv) {
         g_last_nv->om_layers = mask;
         g_last_nv->om_gain = gain;
+        g_last_nv->om_ff = (uint8_t)ffn;
+        if (ffn) g_last_nv->hm_pg = 0.0f;         /* (FARFISA: in over 2 ms, struck or held - no click) */
         g_last_nv->om_ch = !ring;                 /* a chord note: K3 (CHD) sets its level */
         /* notes fading out for it (a chord change, a fast strum): it waits one block (5.8 ms) for them, so
          * the old fading and the new starting don't both fall in one block - with a heavy stack, past the
@@ -7559,19 +10776,42 @@ static void om_vnote(int n, int bank, uint32_t mask, float gain, int ring) {
 }
 static void om_pnote(int n, int ring) { om_vnote(n, 1, LAYER_BIT(VB_POCKET), 1.0f, ring); }   /* bank B's PIANO */
 /* the bank slot: A, B or C's voices as they're selected there, and how loud to play them */
-static int om_slot_bank(void) { return (g_om_on[0] && g_om_bsel != 3) ? g_om_bsel : -1; }   /* A, B, C or WAVES */
+static int om_slot_bank(void) { return (g_om_on[0] && g_om_bsel != 3) ? g_om_bsel : -1; }   /* A, B, C, SHAPES or SAMPLES */
 static int om_mel_on(void) { return g_mel_level > 0.005f; }   /* the Mellotron, on: it comes along (not with P) */
+/* X (XYLO) in the bank slot: SAMPLES' XYLO - or its REVERSE, if lit on SAMPLES - and its WOW too, if lit there: one tape a note. (Its tapes
+ * cost the FM-1 more than measured here: costed at half again, and the guard gives it no extra notes) */
+static const int *om_slot_voices(int b) {
+    static int nv8[NUM_VOICES];
+    if (b == OM_FF) return g_ff_lit;           /* (the FARFISA: its tabs) */
+    if (b != BANK_NES) return g_bank_voices[b];
+    for (uint32_t v = 0u; v < NUM_VOICES; v++) nv8[v] = 0;
+    nv8[g_bank_voices[BANK_NES][VN_REVERSE] ? VN_REVERSE : VN_XYLO] = 1;   /* (REVERSE, else XYLO) */
+    if (g_bank_voices[BANK_NES][VN_FDS]) nv8[VN_FDS] = 1;                 /* (and WOW with it: no tape, so no flash reads) */
+    return nv8;
+}
+#define OM_FF_GAIN 0.68f                           /* (the FARFISA: level with bank A in the slot - measured) */
 static uint32_t om_slot_mask(float *gain) {
     int b = g_om_bsel;
+    if (b == OM_FF) {                          /* the FARFISA: one sound, its tabs (a footage, and a voice or BOOSTER) - no flute */
+        const int *f = g_ff_lit;
+        int foot = f[0] || f[1] || f[2] || f[3], voice = f[5] || f[6] || f[7] || g_ff_boost;
+        uint32_t m = 0u;
+        for (uint32_t v = 0u; v < NUM_VOICES; v++) if (f[v]) m |= LAYER_BIT(v);
+        *gain = (foot && voice) ? OM_FF_GAIN : 0.0f;
+        return (foot && voice) ? m : 0u;
+    }
+    const int *vs = om_slot_voices(b);
     uint32_t m = 0u; float gs = 0.0f; int k = 0;
     for (uint32_t v = 0u; v < NUM_VOICES; v++)
-        if (g_bank_voices[b][v]) { m |= LAYER_BIT(v); gs += OM_VGAIN[b][v]; k++; }
+        if (vs[v]) { m |= LAYER_BIT(v); gs += OM_VGAIN[b][v]; k++; }
+    if (b == BANK_SHAPES && k) { gs = OM_SHAPES_GAIN * (g_sh_mode == SH_UNISON ? 0.64f : 1.0f); k = 1; }   /* (SHAPES: a note is one voice, whatever's
+                                                                     lit; UNISON's chords stand out more here: measured) */
     if (om_mel_on()) { m |= LAYER_MEL; gs += OM_MEL_GAIN; k++; }
     *gain = k ? 0.85f * (gs / (float)k) / sqrtf((float)k) : 0.0f;
     return m;
 }
-/* POCKET's waveform (its FM ARP's "wave" is an octave jump: a sine for that) */
-static int om_pocket_wave(void) { return g_pp_mode == PP_FMARP ? 0 : (g_pp_wave[g_pp_mode] & 3); }
+/* POCKET's waveform: the first of its waves lit (only FM or XYLO lit: a sine) */
+static int om_pocket_wave(void) { for (int k = PK_SINE; k <= PK_SAW; k++) if ((g_pk_lit >> k) & 1u) return k; return 0; }
 static OmCv g_omcp[3];                           /* P in the bank slot: POCKET's wave holding the chord */
 static void om_pluck(int s, int n);
 static void om_piano_chord_off(void) {
@@ -7595,14 +10835,16 @@ static uint32_t om_plucky_mask(int b) {
     return b == 0 ? LAYER_BIT(1) :                                  /* A: HARPSI */
            b == 1 ? (LAYER_BIT(VB_MBOX) | LAYER_BIT(VB_PHONE)) :     /* B: M.BOX, AOL */
            b == 2 ? LAYER_BIT(VC_BURST) :                            /* C: BURST */
-           b == 4 ? (LAYER_BIT(VE_BELL) | LAYER_BIT(VE_PLUCK)) : 0u; /* WAVES: BELL, PLUCK */
+           b == BANK_NES ? (LAYER_BIT(VN_REVERSE) | LAYER_BIT(VN_XYLO)) : 0u;   /* XYLO: struck again */
 }
 /* a held chord note moves to a new note: same note, same level and phase - only the pitch changes (the
  * flute's tape too); a voice that's struck strikes again */
+static void sh_note_on(NoteVoice *nv);
 static void om_note_slide(NoteVoice *nv, int n, int b) {
     if (n < 0) n = 0;
     if (n > 127) n = 127;
     nv->note_idx = n;
+    if (nv->bank == BANK_SHAPES && (nv->om_layers & ~LAYER_MEL)) sh_note_on(nv);   /* SHAPES: struck again */
     if (nv->om_layers & LAYER_MEL) {
         int t = n - 12;
         if (t < 0) t = 0;
@@ -7631,7 +10873,7 @@ static void om_chord_change(void) {
         for (uint32_t q = 0u; q < MAX_NOTES; q++) {
             NoteVoice *v = &g_pool[q];
             if (v->t0 == g_om_slot_t0[k] && v->om_ch && (v->active || v->sustained) && v->om_kill <= 0.0f &&
-                v->om_layers == m && v->bank == b) { sv[k] = v; break; }
+                v->om_layers == m && (b == OM_FF ? (v->bank == 0 && v->om_ff) : (v->bank == b && !v->om_ff))) { sv[k] = v; break; }
         }
         if (!sv[k]) ok = 0;
     }
@@ -7718,11 +10960,12 @@ static void om_retune(void) {
     for (int i = 0; i < OM_NS; i++) g_om_harp_n[i] = n[i];
     for (int i = 0; i < 3; i++) g_om_chord_n[i] = om_fold(root + t[i], 54 + 12 * oct);   /* the OM's chord register */
     g_om_bass_n = om_fold(root, 36);                 /* C2..B2: a pedal bass, it stays down */
+    if (!arp_omni())                                 /* (the ARP's notes: its own, they don't move) */
     for (int i = 0; i < 3; i++)
         if (g_omc[i].st != OE_OFF && g_omc[i].note != g_om_chord_n[i]) { g_omc[i].note = g_om_chord_n[i]; g_omc[i].inc = om_inc(g_omc[i].note); }
     if (g_omb.st != OE_OFF) { g_omb.note = g_om_bass_n + (g_om_bass_alt ? 7 : 0); g_omb.inc = om_inc(g_omb.note); }
     g_om_shim_rate = OM_SHIM_HZ[root % 12] * 360.0f / (float)FM1_AUDIO_RATE;
-    if (g_om_gate && (g_om_pch[0] != g_om_chord_n[0] || g_om_pch[1] != g_om_chord_n[1] || g_om_pch[2] != g_om_chord_n[2]))
+    if (g_om_gate && !arp_omni() && (g_om_pch[0] != g_om_chord_n[0] || g_om_pch[1] != g_om_chord_n[1] || g_om_pch[2] != g_om_chord_n[2]))
         om_chord_change();                       /* the voices move to the new chord (legato) */
 }
 static void om_chord_on(void) {
@@ -7906,8 +11149,10 @@ static void om_key(int idx, int down) {
             if (!g_om_gate) g_om_bass_alt = 0;
             g_om_struck = 0;
             om_retune();                             /* (sliding from another chord: this strikes the new one) */
-            om_chord_on();
-            if (!g_om_struck) om_piano_chord_on();   /* (... so not twice: that piled up notes, and they popped) */
+            if (!arp_omni()) {                       /* (the ARP on: it plays the chord, nothing holds it) */
+                om_chord_on();
+                if (!g_om_struck) om_piano_chord_on();   /* (... so not twice: that piled up notes, and they popped) */
+            }
             if (!om_drums_going()) om_bass_on(0, 0);   /* (with a beat: the bass plays on the kicks) */
             g_om_gate = 1;
         } else {
@@ -8173,40 +11418,74 @@ static void om_render(float *bl, float *br, int frames) {
     }
 }
 
-static const uint16_t NOTE_COST_A[NUM_VOICES] = { 49, 76, 54, 59, 81, 61, 58, 40 };
+static const uint16_t NOTE_COST_A[NUM_VOICES] = { 66, 77, 55, 66, 81, 61, 66, 44 };   /* (re-measured v349: FLUTE 66 (it can ride VIBES), BASS 44, HARPSI 77, HORN 55; REED 66 - the organ reed, v350) */
 static const uint16_t NOTE_COST_B[NUM_VOICES] = { 117, 60, 55, 77, 95, 69, 60, 39 };   /* (PIANO: estimated) */
 static const uint16_t NOTE_COST_C[NUM_VOICES] = { 140, 86, 76, 123, 92, 48, 93, 109 };   /* measured, on bank B's scale */
-static const uint16_t NOTE_COST_E[NUM_VOICES] = { 95, 100, 80, 120, 70, 70, 190, 120 };   /* measured, on bank B's scale */
+static const uint16_t NOTE_COST_N[NUM_VOICES] = { 110, 190, 65, 60, 51, 60, 80, 60 };   /* NES (measured, on bank B's scale) */
 #ifndef CPU_BUDGET
 #define CPU_BUDGET   2800
 #endif
 #define CPU_BASE     540              /* (FMEL-1's reverb and echo: +15, measured) */
 #define TAPE_COST    180              /* TAPE on (measured) */
 #define WARM_COST    100              /* WARMTH on (measured: a little over half the TAPE) */
+#define VIB_COST     75               /* VIBRATO on (measured: 63) */
+/* SHAPES: a note's own work, and each voice's (measured against WARMTH, as the others) */
+#define SHC_NOTE       4             /* (measured, each with its note's own work) */
+#ifndef SHC_STATIC_M
+#define SHC_STATIC_M  86
+#endif
+#define SHC_FMKEYS    70
+#define SHC_NOISESQ   98
+#define SHC_HOLLOW    74
+#define SHC_SOFTTRI   56
+#define SHC_GLASS     70
+#define SHC_SAW       48
+#define SHC_AIR       78
+#define SHC_STATIC    SHC_STATIC_M
 #define REV_COST     150              /* the REVERB, in CPU_BASE (measured: about 230; counted low)  */
-#define POCKET_COST  620              /* POCKET's engine, with room (its FM arp: 564 on bank B's scale) */
 #define OMNI_COST    750              /* OMNI's strings (six ringing at most), chord and bass (measured, with room to spare) */
 #define OMNI_COST_HCH 150              /* ... HARP's three chord strings */
 #define OMNI_COST_CHORD 200            /* ... its chord and bass alone (the strings silent) (measured) */
 #define DRUM_COST2   90               /* a second beat on top (measured) */
+#define NES_NOTE_BASE 66               /* NES: a note's own work (measured) */
 #define DRUM_COST    225              /* measured: a busy beat, about two bank A notes */
 static volatile int g_max_notes = ORGAN_NOTES;
 
+#ifndef HM_NOTE_COST
+#define HM_NOTE_COST 60   /* (measured v351: 54, a note with PERC; the Lowrey FLUTE alone is 107) */
+#endif
+#ifndef LES_COST
+#define LES_COST 100      /* (measured v351: 96 - about one Lowrey note) */
+#endif
 static int bank_note_cost(int bank, const int *von) {
-    const uint16_t *cost = bank == 4 ? NOTE_COST_E : (bank == 2 ? NOTE_COST_C : (bank ? NOTE_COST_B : NOTE_COST_A));
+    if (bank == OM_FF)                               /* (v386) OMNI's FARFISA: a note, and each footage it sounds */
+        return FF_NOTE_COST + FF_FOOT_COST * (!!von[0] + !!von[1] + !!von[2] + !!von[3]);
+    if (bank == BANK_SHAPES) {                       /* SHAPES: a note is one voice (the dearest lit one, to be safe),
+                                                        or UNISON all the lit ones (measured, each alone) */
+        static const uint16_t SH_COST[NUM_VOICES] = { SHC_FMKEYS, SHC_NOISESQ, SHC_HOLLOW, SHC_SOFTTRI, SHC_GLASS, SHC_SAW, SHC_AIR, SHC_STATIC };
+        int sum = 0, top = 0;
+        for (uint32_t v = 0u; v < NUM_VOICES; v++) if (von[v]) { sum += SH_COST[v]; if (SH_COST[v] > top) top = SH_COST[v]; }
+        int c = SHC_NOTE + (g_sh_mode == SH_UNISON ? sum : top);
+#ifndef LOWREY_OWN_MASTER
+        c = c * 9 / 5;                               /* (on the FM-1 its voices cost more than measured here: a chord of four,
+                                                        five voices each in UNISON - 20 voices - popped; 1.6 times at least) */
+#endif
+        return c;
+    }
+    if (bank == 0 && g_hm) return g_org ? FF_NOTE_COST + FF_FOOT_COST * (!!von[0] + !!von[1] + !!von[2] + !!von[3]) : HM_NOTE_COST;      /* HAMMOND: one table whatever is lit (measured; PERC and click in it) */
+    const uint16_t *cost = bank == BANK_NES ? NOTE_COST_N : (bank == 2 ? NOTE_COST_C : (bank ? NOTE_COST_B : NOTE_COST_A));
     int sum = 0, top = 0, nv = 0, nh = 0;
     for (uint32_t v = 0u; v < NUM_VOICES; v++) {
         if (von[v]) {
             sum += cost[v];
             if (cost[v] > top) top = cost[v];
             nv++;
-            if (v == VB_LOWREY || v == VB_MBOX || v == VB_WARM) nh++;
+            if (v == VB_LOWREY || v == VB_WARM) nh++;
         }
     }
     int per_note;
-    if (bank == 4) {
-        /* bank E: each voice a wavetable read; stacked ones share the note loop */
-        per_note = 45 + sum - (nv > 1 ? 25 * (nv - 1) : 0);
+    if (bank == BANK_NES) {
+        per_note = NES_NOTE_BASE + sum;                /* NES: each voice its own few sums */
     } else if (bank == 2) {
         /* bank C: each voice is its own; stacked ones (not LOWREY, bank B's code)
          * share the loop (fitted to measured stacks) */
@@ -8226,6 +11505,7 @@ static int bank_note_cost(int bank, const int *von) {
 __attribute__((unused)) static int om_beat_on(void) {                  /* a beat or the drum pattern going (or about to) */
     return g_beat_sel[0] >= 0 || g_beat_sel[1] >= 0 || g_dseq_play || g_beat[0] >= 0 || g_beat[1] >= 0;
 }
+static int arp_on(void);
 static void update_note_cap(void) {
     int per_note = bank_note_cost(g_bank, g_voice_on);
     if (g_midi_multi)                               /* MULTI: the costliest bank that can be playing */
@@ -8234,11 +11514,21 @@ static void update_note_cap(void) {
                 int c = bank_note_cost(k, g_bank_voices[k]);
                 if (c > per_note) per_note = c;
             }
-    if (g_mel_level > 0.005f) per_note += 78;
+    if (g_mel_level > 0.005f && !(g_hm && g_bank == 0)) per_note += 78;   /* (the HAMMOND: no Mellotron) */
     int budget = CPU_BUDGET - CPU_BASE;
-    if (g_bank == BANK_POCKET) {                    /* POCKET: its own engine (its FM arp, the dearest: 564, measured
-                                                       here), and the pool only for the flute */
-        budget -= POCKET_COST;
+    if (g_hm && g_hm_les && !g_org) budget -= LES_COST;     /* HAMMOND: its LESLIE (none on the FARFISA) */
+    if (g_hm && g_org) {                                    /* FARFISA: its voice tabs, on the organ's bus */
+        const int *fv = (g_bank == 0) ? g_voice_on : g_bank_voices[0];
+        budget -= FF_BUS_COST + FF_VOICE_COST * (!!fv[5] + !!fv[6] + !!fv[7]);
+    }
+    if (crush_is_on()) budget -= CRUSH_COST;
+    if (g_bank == BANK_POCKET) {                    /* POCKET: its own engine (its voices lit: pk_note_cost), and the
+                                                       pool only for the flute */
+        /* (now its voices stacked: as many notes as the budget holds, each with the flute's if it's on) */
+        int pc = pk_note_cost(), fl = g_mel_level > 0.005f ? 70 + 78 : 0;
+        int mx = (budget * 9 / 10) / (pc + fl);
+        g_pk_max = mx < 2 ? 2 : (mx > 8 ? 8 : mx);
+        budget -= g_pk_max * pc;
         per_note = 70 + 78;
     }
     if (g_bank == BANK_OMNI) {                      /* OMNI: its strings, chord and bass, and the piano's notes */
@@ -8250,8 +11540,13 @@ static void update_note_cap(void) {
             /* (in OMNI a note costs the FM-1 more than on its own bank - its own level, CHD, the
              * filter: measured on the FM-1, half again) */
             int nvs = 0;
-            for (int v = 0; v < NUM_VOICES; v++) nvs += g_bank_voices[g_om_bsel][v] ? 1 : 0;
-            int c = bank_note_cost(g_om_bsel, g_bank_voices[g_om_bsel]);
+            const int *vs = om_slot_voices(g_om_bsel);   /* (XYLO: one) */
+            for (int v = 0; v < NUM_VOICES; v++) nvs += vs[v] ? 1 : 0;
+            if (g_om_bsel == BANK_SHAPES && g_sh_mode != SH_UNISON && nvs) nvs = 1;   /* (SHAPES: one voice a note) */
+            int c = bank_note_cost(g_om_bsel, vs);
+            if (g_om_bsel == BANK_NES) c = c * 3 / 2;  /* (XYLO: half again - its tapes) */
+            if (g_om_bsel == OM_FF) { nvs = 1; c = c * 6 / 5 + FF_BUS_COST; }   /* (FARFISA: one sound; a fifth more, to be safe;
+                                                       and its bus) */
             (void)nvs;
             c += om_mel_on() ? 78 : 0;
 #ifndef LOWREY_OWN_MASTER
@@ -8270,6 +11565,7 @@ static void update_note_cap(void) {
     }
     if (g_tape_drive + g_tape_wow + g_tape_flut + g_tape_hiss > 0.004f) budget -= TAPE_COST;
     if (warm_is_on()) budget -= WARM_COST;
+    if (vib_is_on()) budget -= VIB_COST;
     if (g_rev_mix <= 0.0005f) budget += REV_COST;   /* REVERB at MIX 0: not worked out, its time free */
     if (g_beat_sel[0] >= 0 || g_beat_sel[1] >= 0 || g_rhythm_ui || g_dseq_play ||
         (g_midi_multi && g_bank_ch[BANK_RHYTHM])) budget -= DRUM_COST;
@@ -8288,7 +11584,39 @@ static void update_note_cap(void) {
     const int most = g_bank == BANK_OMNI ? (int)MAX_NOTES - 2 : ORGAN_NOTES;   /* (OMNI: two left over, for notes fading out) */
     if (cap > most) cap = most;
     int est = cap;
-    cap += g_cpu_bonus;                             /* the CPU guard: the FM-1 measured with room - more notes */
+    if (g_bank == BANK_NES) {                       /* SAMPLES: lit heavier, the guard's extra notes (learned on a
+                                                       lighter sound - from before, kept while it sat) go: it learns
+                                                       them again (the first chord after popped, then played fine) */
+        static int nes_last = 0;
+        if (per_note > nes_last) g_cpu_bonus = 0;
+        nes_last = per_note;
+    }
+    int bonus = g_cpu_bonus;
+    if (g_bank == BANK_NES && arp_on()) {          /* SAMPLES, 7 or 8 lit, the ARP on: no extra notes - the guard
+                                                       measures between the steps, its extra notes popped at one */
+        int nl = 0;
+        for (int v = 0; v < NUM_VOICES; v++) nl += g_voice_on[v] ? 1 : 0;
+        if (nl >= 7) bonus = 0;
+    }
+    if (g_bank == BANK_OMNI && g_om_on[0] && g_om_bsel == BANK_NES) bonus = 0;   /* (XYLO in OMNI: no extra notes -
+                                                       its strikes come all at once, past what the guard saw) */
+    if (g_bank == BANK_SHAPES || (g_bank == BANK_OMNI && g_om_on[0] && g_om_bsel == BANK_SHAPES)) {
+        /* SHAPES: the guard's extra notes were made for notes the size of bank A's (6 of them: some 700);
+         * one UNISON note can be eight voices - one more of those was past the FM-1's time (a pop) */
+        int bmax = 700 / (per_note > 1 ? per_note : 1);
+        if (bonus > bmax) bonus = bmax;
+    }
+    if (arp_on() && (g_arp_mode == ARP_CASCADE || g_arp_mode == ARP_SWEEP)) {
+        /* the ARP's CASCADE (a whole chord each step) and SWEEPER: the guard measures between the steps - its extra
+         * notes were past the FM-1's time at a step (a pop); and, as OMNI, room for the notes going and coming */
+        bonus = 0;
+#ifndef LOWREY_OWN_MASTER
+        int pn = per_note + per_note * 15 / 100;
+        cap = (budget - per_note) / (pn > 1 ? pn : 1);
+        if (cap < 2) cap = 2;
+#endif
+    }
+    cap += bonus;                                   /* the CPU guard: the FM-1 measured with room - more notes */
     if (cap > most) cap = most;
     if (g_cpu_cut > 0) {                            /* the CPU guard: the FM-1 near its limit */
         int floor = g_bank == BANK_OMNI ? 3 : 2;    /* (OMNI: a heavy stack's chord, root and fifth, and a string) */
@@ -8333,7 +11661,7 @@ static int note_can_fade(const NoteVoice *nv) {
     if (g_bank == BANK_OMNI) return 1;
     if (g_bank == BANK_POCKET || nv->ab) return 0;
     if (g_midi_multi && nv->bank != g_bank && nv->bank >= 0 && nv->bank < 5 && nv->bank != BANK_RHYTHM) return 0;
-    if (g_bank == 0 && g_voice_on[VOICE_BASS] && (g_beat[0] >= 0 || g_beat[1] >= 0 || g_dseq_play) &&
+    if (g_bank == 0 && !g_hm && g_voice_on[VOICE_BASS] && (g_beat[0] >= 0 || g_beat[1] >= 0 || g_dseq_play) &&
         ((nv->is_midi == 0 && nv->note_idx < 12) || (nv->is_midi == 1 && nv->note_idx < 53))) return 0;   /* (AB_ZONE) */
     return 1;
 }   /* (a note fading out
@@ -8341,6 +11669,101 @@ static int note_can_fade(const NoteVoice *nv) {
 
 /* is_midi = 0: note_idx is an FM-1 key (follows the octave buttons)
  * is_midi = 1: note_idx is a MIDI note number (plays at its true pitch) */
+
+/* ---- SHAPES' engine: each note one voice (ROBIN, RANDOM) or each lit one (UNISON), as POLY5 shapes a synth:
+ * a polyBLEP saw or square, a triangle, a sine, FM (a sine bent by a sine, the filter's envelope the depth) or
+ * METAL (two squares against each other), pink noise, a state-variable lowpass (TPT) whose cutoff the envelope
+ * opens; attack, 80 ms down to 70 % (or DECAY to SUSTAIN), release. Its envelopes and filter move every 16
+ * samples, as POLY5's. A pool note carries its voices here (the pool's env: theirs, for the polyphony sums). */
+#define SH_LEVEL 1.65f                                 /* as loud as the other banks (measured: by bank A's HORN and FLUTE) */
+typedef struct { int8_t v, stage; int16_t shc; float ph, ph2, e, f, amp, ic1, ic2, b0, b1, b2, im, im2, estep, dec, sus, rel, pk, kq, shv; uint32_t nz; } ShSub;
+typedef struct { uint32_t t0; int n, mfirst, mstage; float gain, menv; ShSub s[NUM_VOICES]; } ShNote;   /* menv, mstage: the flute's envelope */
+static ShNote g_shn[MAX_NOTES];
+static float g_sh_gtab[641];                          /* tan(pi fc / 44100), fc = 20 Hz * 2^(i/64), to 18 kHz */
+static float g_sh_l2[258];                            /* log2(1 + i/256) */
+static int g_sh_tabs = 0;
+static uint32_t g_sh_rng = 0x2545F491u;
+static void sh_tables(void) {
+    for (int i = 0; i < 641; i++) {
+        float fc = 20.0f * exp2f((float)i / 64.0f);
+        if (fc > 18000.0f) fc = 18000.0f;
+        g_sh_gtab[i] = tanf(3.14159265f * fc / (float)FM1_AUDIO_RATE);
+    }
+    for (int i = 0; i < 258; i++) g_sh_l2[i] = log2f(1.0f + (float)i / 256.0f);
+    g_sh_tabs = 1;
+}
+static void sh_sub_start(ShSub *x, int v, uint32_t seed) {
+    static const float FM_RATIO[10] = { 1.0f, 2.0f, 3.0f, 4.0f, 1.5f, 3.5f, 1.41f, 2.76f, 5.33f, 7.1f };
+    const ShapePatch *p = &SHAPE_P[v];
+    x->v = (int8_t)v; x->stage = 0;
+    x->ph = x->ph2 = 0.0f; x->e = x->f = x->amp = 0.0f; x->ic1 = x->ic2 = 0.0f; x->b0 = x->b1 = x->b2 = 0.0f;
+    x->im = exp2f((float)p->oct);
+    x->im2 = x->im * (p->wave == SW_FM ? FM_RATIO[p->tone * 10 / 101] : p->wave == SW_METAL ? (4915.0f + (float)p->tone * 131.0f) / 4096.0f
+                                       : 1.0f + (float)p->detune / 4096.0f);
+    float atk = (float)p->atk * 0.005f * (float)FM1_AUDIO_RATE / 16.0f;
+    if (atk < 3.0f) atk = 3.0f;
+    if (g_attack > 0.0401f) {                  /* ATTACK past the default: no shape starts quicker than it says (v362) */
+        float ka = attack_ms(g_attack) * 0.001f * (float)FM1_AUDIO_RATE / 16.0f;
+        if (ka > atk) atk = ka;
+    }
+    x->estep = 1.0f / atk;
+    x->sus = (float)p->sus * 0.01f;
+    x->dec = p->decay ? powf(0.001f, 1.0f / (80.0f + (float)p->decay * (float)p->decay * 0.8f)) : 0.0f;
+    float pk = (float)p->vol * 127.0f * (43044.0f / 65536.0f / 32768.0f) * p->trim;
+    if (p->wave == SW_SINE) pk *= 1.75f; else if (p->wave == SW_TRI || p->wave == SW_FM) pk *= 1.5f; else if (p->wave == SW_METAL) pk *= 0.75f;
+    x->pk = pk * SH_LEVEL;
+    x->kq = 1.0f / powf(10.0f, (float)p->reso * 0.025f);
+    x->nz = 0x9E3779B9u ^ (seed * 2654435761u);
+    if (!x->nz) x->nz = 1u;
+    x->rel = 0.0f;
+    x->shc = 0; x->shv = 0.0f;
+}
+static void sh_sub_release(ShSub *x) {
+    const ShapePatch *p = &SHAPE_P[x->v];
+    float rel = (float)p->rel * 0.02f * (float)FM1_AUDIO_RATE / 16.0f;
+    if (rel < 83.0f) rel = 83.0f;
+    float lv = x->e * x->pk;
+    x->rel = lv > 0.0001f ? powf(0.0001f / lv, 1.0f / rel) : 0.5f;
+    x->stage = 3;
+}
+/* a note on SHAPES: its voice (or voices) */
+static void sh_note_on(NoteVoice *nv) {
+    if (!g_sh_tabs) sh_tables();
+    ShNote *sn = &g_shn[nv - g_pool];
+    sn->t0 = nv->t0; sn->n = 0; sn->mfirst = 1;
+    const int *von = g_bank == BANK_SHAPES ? g_voice_on : g_bank_voices[BANK_SHAPES];   /* (from OMNI: SHAPES' own) */
+    int lit[NUM_VOICES], nl = 0;
+    for (int v = 0; v < (int)NUM_VOICES; v++) if (von[v]) lit[nl++] = v;
+    if (!nl || g_sh_flute_only) { sn->gain = 0.0f; return; }
+    if (g_sh_mode == SH_UNISON) {
+        for (int i = 0; i < nl; i++) { sh_sub_start(&sn->s[sn->n++], lit[i], nv->t0 * 8u + (uint32_t)i); g_sh_hit[lit[i]] = 1.0f; }
+        sn->gain = nl > 1 ? 1.8f / sqrtf((float)nl) : 1.0f;   /* (all of them: about as loud as one - measured) */
+        return;
+    }
+    int v;
+    if (g_sh_mode == SH_RANDOM) {                     /* a lit one at random, never the same twice running */
+        do {
+            g_sh_rng ^= g_sh_rng << 13; g_sh_rng ^= g_sh_rng >> 17; g_sh_rng ^= g_sh_rng << 5;
+            v = lit[(g_sh_rng >> 8) % (uint32_t)nl];
+        } while (nl > 1 && v == g_sh_last);
+    } else {                                          /* ROBIN: the next lit one from where it was */
+        v = -1;
+        for (int k = 0; k < (int)NUM_VOICES && v < 0; k++) { int c = (g_sh_next + k) % (int)NUM_VOICES; if (von[c]) v = c; }
+        if (v < 0) v = lit[0];
+        int nx = -1;
+        for (int k = 1; k <= (int)NUM_VOICES && nx < 0; k++) { int c = (v + k) % (int)NUM_VOICES; if (von[c]) nx = c; }
+        g_sh_next = nx >= 0 ? nx : v;
+    }
+    g_sh_last = v;
+    sh_sub_start(&sn->s[0], v, nv->t0);
+    sn->n = 1; sn->gain = 1.0f;
+    g_sh_hit[v] = 1.0f;
+}
+static inline float sh_blep(float t, float dt) {
+    if (t < dt) { t /= dt; return t + t - t * t - 1.0f; }
+    if (t > 1.0f - dt) { t = (t - 1.0f) / dt; return t * t + t + t + 1.0f; }
+    return 0.0f;
+}
 static void note_on(int note_idx, int is_midi) {
     if (g_rhythm_ui && is_midi != 2 && g_note_bank < 0) { drum_note(note_idx, is_midi); return; }   /* keys and MIDI: drums; the sequencer: the bank underneath */
     if (g_bank == BANK_OMNI && g_note_bank < 0) {          /* OMNI: chords, the plate, the types */
@@ -8351,7 +11774,7 @@ static void note_on(int note_idx, int is_midi) {
         int nt = is_midi ? note_idx : 53 + note_idx + 12 * g_octave_shift;
         if (!is_midi && note_idx >= 0 && note_idx < 32) g_pp_keymidi[note_idx] = nt;
         pp_note_on(nt);
-        if (g_mel_level > 0.005f) {                     /* the Mellotron flute, held with the key (not on the arp's steps) */
+        if (g_mel_level > 0.005f) {                     /* the Mellotron flute, held with the key */
             int sb = g_note_bank;
             g_note_bank = 0;
             note_on(note_idx, is_midi);
@@ -8383,7 +11806,7 @@ static void note_on(int note_idx, int is_midi) {
         }
         /* bank B with WARM on (a pure sine: cut, it pops): that note fades out over a few ms
          * instead, and the new one takes a free place */
-        if (g_bank == 1 && g_voice_on[VB_WARM] && g_note_bank < 0 && note_busy(&g_pool[chosen]) && g_pool[chosen].env > 0.01f) {
+        if (((g_bank == 1 && g_voice_on[VB_WARM]) || g_bank == BANK_SHAPES) && g_note_bank < 0 && note_busy(&g_pool[chosen]) && g_pool[chosen].env > 0.01f) {
             g_pool[chosen].om_kill = 1.0f; g_pool[chosen].active = 0; g_pool[chosen].sustained = 0;
             for (uint32_t s = 0u; s < MAX_NOTES; s++)
                 if (!note_busy(&g_pool[s]) && g_pool[s].om_kill <= 0.0f) { chosen = s; break; }
@@ -8406,13 +11829,20 @@ static void note_on(int note_idx, int is_midi) {
     nv->t0 = ++g_note_serial;
     nv->active = 1;
     nv->sustained = g_hold_on ? 1 : 0;
+    nv->xfrz = 0;
     nv->note_idx = note_idx;
     nv->is_midi = is_midi;
     nv->phase = 0.0f;
     nv->phase_vib = 0.0f;
+    nv->phase_vh = 0.0f;
+    nv->phase_f23 = 0.0f;
+    nv->soft_step = 0.0f;
+    nv->fl_dph = 0.0f; nv->vh_g = 1.0f; nv->vh_was = -1; nv->vh_fo = 0;
+    nv->phase_hm = 0.0f; nv->hm_pg = 0.0f; nv->hm_ck = 0;
     nv->phase_sub = 0.0f;
     nv->env = (g_attack < 0.02f) ? 1.0f : 0.02f;
     nv->stage = (g_attack < 0.02f) ? 1 : 0;
+    nv->atk_sq = (nv->stage == 0 && g_attack > 0.0401f) ? 1 : 0;
     nv->pluck_state = 1.0f;
     nv->strike = nv->strike3 = 1.0f;
     nv->strike2 = 0.0f;
@@ -8426,7 +11856,9 @@ static void note_on(int note_idx, int is_midi) {
     nv->age = 0.0f;
     nv->om_ch = 0;
     nv->om_kill = 0.0f; nv->om_kfade = OM_FADE_FAST;
-    nv->om_wait = 0; nv->om_soft = 0;
+    nv->om_wait = 0; nv->om_soft = 0; nv->om_ff = 0;
+    nv->ff_p8 = 0; nv->ff_xn = 0;
+    nv->pmul = 1.0f;
     nv->mph = 0.0f;
     nv->hop_left = 0;
     nv->hop_ratio = 2.0f;
@@ -8450,7 +11882,26 @@ static void note_on(int note_idx, int is_midi) {
     nv->cf[CF_FZ_K] = nv->cf[CF_FZ_KT] = 2.0f;
     nv->cf[CF_FZ_GATE] = 1.0f;
     nv->bank = (g_note_bank >= 0) ? g_note_bank : g_bank;
+    if (nv->bank == 0 && g_hm) {                     /* HAMMOND: its click and PERC */
+        nv->hm_ck = HM_CK_LEN;
+        nv->hm_pg = g_hm_perc ? 1.0f : 0.0f;    /* PERC: every note its own (the user's pick - the organ's single trigger
+                                                   struck only the first) */
+    }
+    if (nv->bank == 0 && g_attack < 0.02f && !g_hm && !(g_bank == BANK_POCKET && !g_midi_multi)) {
+        /* bank A at ATTACK 0: in over 6 ms rather than at once - the pure tones (FLUTE, HORN, VOX, VIBES, BASS) ticked
+         * as they started. Not with HARPSI, REED or STRINGS lit: their bright start stays as it was. */
+        const int *von = (g_bank == 0) ? g_voice_on : g_bank_voices[0];
+        if (!von[VOICE_HARPSI] && !von[VOICE_REED] && !von[VOICE_STRINGS]) { nv->env = 0.0f; nv->stage = 0; nv->soft_step = 1.0f / (0.006f * (float)FM1_AUDIO_RATE); }
+    }
     nv->ch = (g_note_bank >= 0) ? g_note_ch : 0;
+    if (nv->bank == BANK_SHAPES) {                     /* SHAPES: which voice (or voices) this note is */
+        sh_note_on(nv);
+        if (g_note_bank < 0) {                         /* a note fading for this one: wait a block for it (as OMNI's) */
+            int fading = 0;
+            for (uint32_t q = 0u; q < MAX_NOTES; q++) if (g_pool[q].om_kill > 0.0f) fading = 1;
+            nv->om_wait = (uint8_t)fading;
+        }
+    }
 
     /* Mellotron flute: the M400 flute tapes sound an octave above their key, so
      * use the tape recorded an octave below this note, at natural speed (full
@@ -8497,12 +11948,17 @@ static void note_off(int note_idx, int is_midi) {
     note_off_ch(note_idx, is_midi, -1);
 }
 
+static void arp_hold_off(void);
 static void apply_hold_change(int hold_enabled) {
     g_hold_on = hold_enabled;
+    for (uint32_t s = 0u; s < MAX_NOTES; s++)           /* SAMPLES: the keys down now - XYLO's sounds freeze where they
+                                                           are (notes played after ring as before); off: they fade on */
+        g_pool[s].xfrz = g_hold_on && g_bank == BANK_NES && g_pool[s].active;
+    if (!g_hold_on) arp_hold_off();                       /* the ARP: only the keys still down stay */
     if (!g_hold_on && g_bank == BANK_OMNI) om_resync();   /* OMNI: the chord goes unless a root key is down */
     if (!g_hold_on && g_bank == BANK_POCKET) {          /* POCKET: keep only the keys still down */
         pp_all_off();
-        for (int n = 0; n < (int)FM1_NOTE_KEYS && n < 32; n++)
+        for (int n = 0; n < (int)FM1_NOTE_KEYS && n < 32 && !arp_on(); n++)   /* (the ARP on: the keys are its - not POCKET's own) */
             if (fm1_in.notes & (1u << n)) pp_note_on(g_pp_keymidi[n] ? g_pp_keymidi[n] : 53 + n + 12 * g_octave_shift);
     }
     if (!g_hold_on) {
@@ -8513,6 +11969,661 @@ static void apply_hold_change(int hold_enabled) {
             }
         }
     }
+}
+
+/* ---- the ARPEGGIATOR's engine (in audio(), as the keys and the sequencer are) ----
+ * The keys (and MIDI) held go to its list, in the order pressed, instead of sounding; each step it plays one
+ * (CASCADE: all, each in its own octave) through note_on, as the sequencer does, and lets it go when its GATE is
+ * up - HOLD doesn't keep its notes, HOLD keeps its keys (as POCKET's: each key pressed adds to them, the oldest of 16 making room). */
+#define ARP_KEYS 16
+#define ARP_SND 8
+static int g_arp_key[ARP_KEYS], g_arp_kdown[ARP_KEYS], g_arp_nk = 0;   /* the keys: MIDI notes, in order */
+static struct { NoteVoice *nv; uint32_t t0; int left; float mf0; } g_arp_snd[ARP_SND];   /* its notes sounding */
+static int g_arp_live = 0, g_arp_pos = -1, g_arp_prev = -1, g_arp_sweep = 0;
+static int g_arp_cs_l = 3, g_arp_cs_c2 = 2;              /* CASCADE's octave pattern (as POCKET's) */
+static float g_arp_acc = 0.0f;
+static uint32_t g_arp_rng = 0x1234567u;
+static NoteVoice *g_arp_gl_nv = 0;                      /* GLIDE: its one note (POCKET: the flute's, if it's up) */
+static int g_arp_gl_pv = -1; static uint32_t g_arp_gl_pa = 0u;   /* POCKET: the lead's own voice (and its age: still ours) */
+static uint32_t g_arp_gl_t0 = 0u;
+static int g_arp_gl_note = -1, g_arp_gl_n0 = -1;
+static float g_arp_gl_mf0 = 0.0f, g_arp_gl_pm = 1.0f, g_arp_gl_lfo = 0.0f;   /* GLIDE: the slide (pitch times), VIB's phase */
+static NoteVoice *g_arp_tl_nv[ARP_KEYS];             /* its notes let go, still ringing (oldest first) */
+static uint32_t g_arp_tl_t0[ARP_KEYS];
+static int g_arp_tl_n = 0;
+static int g_arp_sw[ARP_KEYS], g_arp_sw_n = 0;          /* SWEEPER: the keys already struck */
+static int arp_bank_ok(void) {
+    return !g_rhythm_ui && g_view != VIEW_SPLASH && (g_bank == 0 || g_bank == 1 || g_bank == 2 || g_bank == BANK_SHAPES || g_bank == BANK_NES ||
+                                                     g_bank == BANK_POCKET);   /* (POCKET: GLIDE and POLYGLD too, since v368 - its voices slid) */
+}
+static int arp_on(void) { return g_arp_mode != ARP_OFF && arp_bank_ok(); }
+static void arp_let_go(int i) {                         /* one of its notes: let go (whatever HOLD says) */
+    NoteVoice *nv = g_arp_snd[i].nv;
+    if (nv && nv->t0 == g_arp_snd[i].t0) {
+        nv->active = 0; nv->sustained = 0;
+        if (g_arp_tl_n == ARP_KEYS) {                   /* (its tails: remembered, so a step can make room) */
+            for (int j = 1; j < ARP_KEYS; j++) { g_arp_tl_nv[j - 1] = g_arp_tl_nv[j]; g_arp_tl_t0[j - 1] = g_arp_tl_t0[j]; }
+            g_arp_tl_n--;
+        }
+        g_arp_tl_nv[g_arp_tl_n] = nv; g_arp_tl_t0[g_arp_tl_n] = nv->t0; g_arp_tl_n++;
+    }
+    g_arp_snd[i].nv = 0;
+}
+static void arp_all_go(void) {
+    pk_arp_all_go();
+    for (int i = 0; i < ARP_SND; i++) if (g_arp_snd[i].nv) arp_let_go(i);
+    if (g_arp_gl_nv && g_arp_gl_nv->t0 == g_arp_gl_t0) { g_arp_gl_nv->active = 0; g_arp_gl_nv->sustained = 0; }
+    g_arp_gl_nv = 0; g_arp_gl_note = -1; g_arp_gl_pv = -1;
+}
+static int g_pg_n;
+static void arp_stop(void) { arp_all_go(); g_arp_nk = 0; g_arp_live = 0; g_arp_sw_n = 0; g_pg_n = 0; }
+/* a step needs room for need notes: its own oldest tails fade out (a few ms, not cut) rather than a new note
+ * taking the place of another struck this same step; how many fit (at least one) */
+static int g_arp_faded = 0;                              /* this step: tails fading for it (its notes wait a block) */
+static int arp_room(int need) {
+    int busy = 0;
+    g_arp_faded = 0;
+    const int pk = g_bank == BANK_POCKET;
+    if (pk && !(ARP_IS_GLIDE(g_arp_mode) && g_mel_level > 0.005f)) return need;   /* (POCKET: its own eight voices - but
+                                               GLIDE/POLYGLD's chords held with the flute up: the flute's old tails make room) */
+    for (uint32_t s = 0u; s < MAX_NOTES; s++) busy += note_counts(&g_pool[s]);
+    int k = 0;
+    for (int i = 0; i < g_arp_tl_n; i++) {
+        NoteVoice *nv = g_arp_tl_nv[i];
+        if (nv->t0 != g_arp_tl_t0[i] || !note_counts(nv)) continue;   /* (gone already, or someone else's now) */
+        if (busy + need > g_max_notes && !nv->active && !nv->sustained && note_can_fade(nv)) {
+            om_fade_out(nv, OM_FADE_FAST); busy--; g_arp_faded = 1;
+            continue;
+        }
+        g_arp_tl_nv[k] = nv; g_arp_tl_t0[k] = g_arp_tl_t0[i]; k++;
+    }
+    g_arp_tl_n = k;
+    if (pk) return need;
+    int room = g_max_notes - busy;
+    return room < 1 ? 1 : (room < need ? room : need);
+}
+static void arp_play(int note, int gate) {              /* a step's note: sounding for gate samples */
+    if (note < 1 || note > 127) return;
+    if (g_bank == BANK_POCKET) { pk_arp_play(note, gate); return; }   /* (POCKET: its own voices) */
+    int k = -1;
+    for (int i = 0; i < ARP_SND && k < 0; i++) if (!g_arp_snd[i].nv) k = i;
+    if (k < 0) { k = 0; arp_let_go(0); }
+    note_on(note, 1);
+    NoteVoice *nv = g_last_nv;
+    if (!nv || nv->note_idx != note || !nv->is_midi) return;
+    nv->sustained = 0;                                  /* (its length: the GATE's, not HOLD's) */
+    if (g_arp_faded) nv->om_wait = 1;                   /* (tails fading for it: a block's wait, as OMNI's - not both at once) */
+    g_arp_snd[k].nv = nv; g_arp_snd[k].t0 = nv->t0; g_arp_snd[k].left = gate; g_arp_snd[k].mf0 = nv->mf_rate;
+}
+/* POCKET and the flute: the ARP's steps play it too (as on the other banks), and with GLIDE it's one note sliding
+ * with POCKET's (keys or ARP), its tape run faster or slower to follow - as the ARP's GLIDE does elsewhere */
+static void pk_arp_flute(int note, int gate) {
+    if (g_mel_level <= 0.005f) return;
+    int k = -1;
+    for (int i = 0; i < ARP_SND && k < 0; i++) if (!g_arp_snd[i].nv) k = i;
+    if (k < 0) { k = 0; arp_let_go(0); }
+    int sb = g_note_bank;
+    g_note_bank = 0;
+    note_on(note, 1);
+    g_note_bank = sb;
+    NoteVoice *nv = g_last_nv;
+    if (!nv || nv->note_idx != note || !nv->is_midi) return;
+    nv->sustained = 0;                                  /* (its length: the GATE's, not HOLD's) */
+    g_arp_snd[k].nv = nv; g_arp_snd[k].t0 = nv->t0; g_arp_snd[k].left = gate; g_arp_snd[k].mf0 = nv->mf_rate;
+}
+static void arp_track(NoteVoice *nv, int gate) {        /* a note struck some other way (OMNI's): its gate kept */
+    if (!nv) return;
+    int k = -1;
+    for (int i = 0; i < ARP_SND && k < 0; i++) if (!g_arp_snd[i].nv) k = i;
+    if (k < 0) { k = 0; arp_let_go(0); }
+    nv->sustained = 0;
+    g_arp_snd[k].nv = nv; g_arp_snd[k].t0 = nv->t0; g_arp_snd[k].left = gate; g_arp_snd[k].mf0 = nv->mf_rate;
+}
+/* a key (MIDI note) down or up, while the arp is on */
+static void arp_key(int note, int down) {
+    if (note < 1 || note > 127) return;
+    if (down) {
+        int k = 0;
+        for (int i = 0; i < g_arp_nk; i++) if (g_arp_key[i] != note) { g_arp_key[k] = g_arp_key[i]; g_arp_kdown[k] = g_arp_kdown[i]; k++; }
+        g_arp_nk = k;
+        if (g_arp_nk == ARP_KEYS) {                     /* (full: the oldest makes room) */
+            for (int i = 1; i < ARP_KEYS; i++) { g_arp_key[i - 1] = g_arp_key[i]; g_arp_kdown[i - 1] = g_arp_kdown[i]; }
+            g_arp_nk--;
+        }
+        if (g_arp_nk == 0) {                            /* the first: the pattern starts from it, now */
+            g_arp_pos = -1; g_arp_prev = -1; g_arp_sweep = -1;
+            g_arp_cs_l = 3; g_arp_cs_c2 = 2;
+            g_arp_acc = 1.0e9f;
+        }
+        g_arp_key[g_arp_nk] = note; g_arp_kdown[g_arp_nk] = 1; g_arp_nk++;
+    } else {
+        for (int i = 0; i < g_arp_nk; i++) if (g_arp_key[i] == note) g_arp_kdown[i] = 0;
+        if (!g_hold_on) {
+            int k = 0;
+            for (int i = 0; i < g_arp_nk; i++) if (g_arp_kdown[i]) { g_arp_key[k] = g_arp_key[i]; g_arp_kdown[k] = 1; k++; }
+            g_arp_nk = k;
+        }
+    }
+}
+static void arp_hold_off(void) {                        /* HOLD let go: only the keys still down stay */
+    int k = 0;
+    for (int i = 0; i < g_arp_nk; i++) if (g_arp_kdown[i]) { g_arp_key[k] = g_arp_key[i]; g_arp_kdown[k] = 1; k++; }
+    g_arp_nk = k;
+}
+/* CASCADE: each key's octave this step (semitones): its pattern's four places folded into OCT octaves, round
+ * the key (OCT 4: from an octave up to two down, as it always was) */
+static int arp_cs_shift(int l, int c2, int v) {
+    int s4 = c2 == 0 ? ((l + v) & 3) : (c2 == 1 ? ((l + ((v & 1) * 2)) & 3) : l);
+    int n = g_arp_oct < 1 ? 1 : g_arp_oct;
+    return 12 * ((n - 1) / 2) - 12 * (s4 % n);
+}
+/* a step: which note (UP, DOWN, UP-DOWN, RANDOM over the keys low to high, through OCTAVES) */
+static int arp_next_note(void) {
+    int n = g_arp_nk, srt[ARP_KEYS];
+    for (int i = 0; i < n; i++) srt[i] = g_arp_key[i];
+    for (int i = 1; i < n; i++) { int v = srt[i], j = i - 1; while (j >= 0 && srt[j] > v) { srt[j + 1] = srt[j]; j--; } srt[j + 1] = v; }
+    int len = n * g_arp_oct;
+    if (len < 1) return -1;
+    int p;
+    if (g_arp_mode == ARP_UP) { g_arp_pos = (g_arp_pos + 1) % len; p = g_arp_pos; }
+    else if (g_arp_mode == ARP_DOWN) { g_arp_pos = (g_arp_pos + 1) % len; p = len - 1 - g_arp_pos; }
+    else if (g_arp_mode == ARP_UPDOWN) {
+        if (len == 1) p = 0;
+        else {
+            int cyc = 2 * len - 2;
+            g_arp_pos = (g_arp_pos + 1) % cyc;
+            p = g_arp_pos < len ? g_arp_pos : cyc - g_arp_pos;
+        }
+    } else {                                           /* RANDOM: never the same twice running (two or more) */
+        do { g_arp_rng = g_arp_rng * 1664525u + 1013904223u; p = (int)((g_arp_rng >> 8) % (uint32_t)len); }
+        while (len > 1 && p == g_arp_prev);
+        g_arp_prev = p;
+    }
+    return srt[p % n] + 12 * (p / n);
+}
+/* ---- the ARP on OMNI: the chord held (its keys, HOLD) isn't held - the ARP plays it, one note (CASCADE: all) a step,
+ * with the voices that would have held it (the bank slot's, P's, the PIANO, CHORD, the HARP's chord strings), CHD its
+ * level. A chord change: the next step's on the new chord, the pattern going on. GLIDE: not here (the chord holds) */
+static int arp_omni(void) {
+    return g_arp_mode != ARP_OFF && !ARP_IS_GLIDE(g_arp_mode) && g_bank == BANK_OMNI && !g_rhythm_ui && g_view != VIEW_SPLASH;
+}
+static int g_arp_om_live = 0, g_arp_om_gate = 0, g_arp_om_k = 0;
+static int g_arp_oml[3] = { -1, -1, -1 };              /* CHORD's (and P's) three: each one's gate left (-1: none) */
+static void arp_om_let_go_cv(int k) {
+    if (g_omc[k].st != OE_OFF) g_omc[k].st = OE_REL;
+    if (g_omcp[k].st != OE_OFF) g_omcp[k].st = OE_REL;
+    g_arp_oml[k] = -1;
+}
+static void arp_om_strike(int n, int k, int gate) {      /* one of the chord's notes, on every voice that plays it */
+    if (n < 1 || n > 127) return;
+    int b = om_slot_bank();
+    if (b >= 0) {
+        float g; uint32_t m = om_slot_mask(&g);
+        if (m) { g_last_nv = 0; om_vnote(n, b, m, g, 0); if (g_last_nv) arp_track(g_last_nv, gate); }
+    }
+    if (g_om_on[OMB_PIANO] && (b < 0 || g_max_notes_est >= 4)) {   /* (the PIANO as its chord: when there's room) */
+        g_last_nv = 0; om_pnote(n, 0); if (g_last_nv) arp_track(g_last_nv, gate);
+    }
+    g_omc[k].note = n; g_omc[k].inc = om_inc(n); g_omc[k].v = 1.0f; g_omc[k].st = OE_DEC;   /* CHORD */
+    if (g_om_on[0] && g_om_bsel == 3) { g_omcp[k].note = n; g_omcp[k].inc = om_inc(n); g_omcp[k].v = 1.0f; g_omcp[k].st = OE_DEC; }
+    g_arp_oml[k] = gate;
+    if (g_om_on[1]) om_pluck(OM_NS + k, n);             /* the HARP: its chord string, plucked */
+}
+/* the ARP's notes on OMNI (sounding, and its tails) no more than the chord held would be: its oldest tails fade
+ * (a few ms - this step's notes wait a block for them, as OMNI's do) for the need notes coming */
+static void arp_om_trim(int need, int most) {
+    int have = 0;
+    for (int i = 0; i < ARP_SND; i++) if (g_arp_snd[i].nv && g_arp_snd[i].nv->t0 == g_arp_snd[i].t0 && note_counts(g_arp_snd[i].nv)) have++;
+    int k = 0;
+    for (int i = 0; i < g_arp_tl_n; i++) {
+        NoteVoice *nv = g_arp_tl_nv[i];
+        if (nv->t0 != g_arp_tl_t0[i] || !note_counts(nv)) continue;
+        g_arp_tl_nv[k] = nv; g_arp_tl_t0[k] = g_arp_tl_t0[i]; k++;
+    }
+    g_arp_tl_n = k;
+    k = 0;
+    for (int i = 0; i < g_arp_tl_n; i++) {
+        NoteVoice *nv = g_arp_tl_nv[i];
+        if (have + (g_arp_tl_n - i) + need > most && !nv->active && !nv->sustained) { om_fade_out(nv, OM_FADE_FAST); continue; }
+        g_arp_tl_nv[k] = nv; g_arp_tl_t0[k] = g_arp_tl_t0[i]; k++;
+    }
+    g_arp_tl_n = k;
+}
+static void arp_om_all_go(void) {
+    for (int i = 0; i < ARP_SND; i++) if (g_arp_snd[i].nv) arp_let_go(i);
+    for (int k = 0; k < 3; k++) if (g_arp_oml[k] != -1) arp_om_let_go_cv(k);
+}
+static void arp_run_omni(int frames) {
+    if (!g_arp_om_live) {                               /* on: the chord held lets go, the ARP takes it */
+        g_arp_om_live = 1; g_arp_om_gate = 0;
+        if (g_om_gate) { om_chord_off(); om_piano_chord_off(); }
+    }
+    if (g_arp_reset) { g_arp_reset = 0; arp_om_all_go(); g_arp_om_gate = 0; }
+    const float sr = (float)FM1_AUDIO_RATE;
+    float step = 60.0f * sr / (float)(g_seq_bpm > 0 ? g_seq_bpm : 110) * ARP_RATE_BEATS[g_arp_rate];
+    for (int i = 0; i < ARP_SND; i++)                   /* its notes' gates */
+        if (g_arp_snd[i].nv && g_arp_snd[i].left >= 0 && (g_arp_snd[i].left -= frames) <= 0) arp_let_go(i);
+    for (int k = 0; k < 3; k++)
+        if (g_arp_oml[k] >= 0 && (g_arp_oml[k] -= frames) <= 0) arp_om_let_go_cv(k);
+    if (!g_om_gate) { g_arp_om_gate = 0; return; }      /* (the chord let go: its notes ring out) */
+    for (int i = 0; i < 3; i++) g_arp_key[i] = g_om_chord_n[i];   /* the chord: the keys (a change: the next step's) */
+    g_arp_nk = 3;
+    if (!g_arp_om_gate) {                               /* a chord struck: the pattern starts from it, now */
+        g_arp_om_gate = 1;
+        g_arp_pos = -1; g_arp_prev = -1; g_arp_sweep = -1; g_arp_cs_l = 3; g_arp_cs_c2 = 2;
+        g_arp_acc = 1.0e9f;
+    }
+    g_arp_acc += (float)frames;
+    if (g_arp_acc < step) return;
+    g_arp_acc = g_arp_acc > 1.0e8f ? 0.0f : g_arp_acc - step;
+    int gate = (int)(g_arp_gate * step);
+    if (gate < frames) gate = frames;
+    int whole = g_arp_mode == ARP_SWEEP;                /* SWEEPER: the chord held, a step at a time down the octaves */
+    if (whole) gate = (int)step + frames;
+    if (g_arp_gate >= 0.99f || whole) arp_om_all_go();  /* (all the way: one into the next) */
+    int nb = g_max_notes_est >= 5 ? 3 : 2;              /* (a heavy stack: root and fifth, as OMNI's chord) */
+    static const int ORDER[3] = { 0, 2, 1 };
+    {                                                   /* no more notes than the chord held would have */
+        int b = om_slot_bank(); float g;
+        int per = (b >= 0 && om_slot_mask(&g)) ? 1 : 0, pn = g_om_on[OMB_PIANO] && (b < 0 || g_max_notes_est >= 4) ? 1 : 0;
+        int room = g_max_notes_est - 2 - (per ? nb : 0);   /* (the PIANO's share of the chord, as om_piano_chord_on's) */
+        int held = (per ? nb : 0) + (pn ? (room < 3 ? (room > 0 ? room : 0) : 3) : 0);
+        int strikes = (whole || g_arp_mode == ARP_CASCADE) ? nb : 1;
+        int need = strikes * (per + pn);
+        arp_om_trim(need, held > need ? held : need);
+    }
+    g_om_fresh = g_note_serial + 1u;                    /* (this step's notes: none makes way for another) */
+    if (whole) {
+        g_arp_sweep = (g_arp_sweep + 1) % g_arp_oct;
+        for (int i = 0; i < nb; i++) arp_om_strike(g_arp_key[ORDER[i]] - 12 * g_arp_sweep, ORDER[i], gate);
+    } else if (g_arp_mode == ARP_CASCADE) {
+        g_arp_cs_l = (g_arp_cs_l + 1) & 3;
+        if (++g_arp_cs_c2 > 2) g_arp_cs_c2 = 0;
+        for (int i = 0; i < nb; i++) {
+            int v = ORDER[i];
+            arp_om_strike(g_arp_key[v] + arp_cs_shift(g_arp_cs_l, g_arp_cs_c2, v), v, gate);
+        }
+    } else {
+        g_arp_om_k = (g_arp_om_k + 1) % 3;              /* (each step the next of CHORD's three: tails overlap) */
+        if (g_arp_oml[g_arp_om_k] != -1) arp_om_let_go_cv(g_arp_om_k);
+        arp_om_strike(arp_next_note(), g_arp_om_k, gate);
+    }
+    g_om_fresh = 0xFFFFFFFFu;
+}
+/* ---- GLIDE and POLYGLD on POCKET (v368): the lead one of POCKET's voices, its pitch slid; the flute (if it's
+ * up) a Lowrey note beside it, its tape sped and slowed to follow, as the ARP's other modes play it there ---- */
+static int pk_gl_alive(int recent) {
+    if (g_arp_gl_pv < 0 || g_arp_gl_note < 0) return 0;
+    PPVoice *p = &g_ppv[g_arp_gl_pv];
+    if (p->age != g_arp_gl_pa) return 0;               /* (taken for another note) */
+    return p->gate || (recent && p->env > 0.0f) || recent == 2;   /* (POCKET's release is short: within the 0.15 s, still it) */
+}
+static int pk_gl_nv_ok(void) { return g_arp_gl_nv && g_arp_gl_nv->t0 == g_arp_gl_t0; }
+static void pk_gl_strike(int key) {
+    if (pk_gl_nv_ok()) { g_arp_gl_nv->active = 0; g_arp_gl_nv->sustained = 0; }
+    if (g_arp_gl_pv >= 0 && g_ppv[g_arp_gl_pv].age == g_arp_gl_pa) g_ppv[g_arp_gl_pv].gate = 0;
+    int v, nv_n = g_pk_max;
+    for (v = 0; v < nv_n; v++) if (!g_ppv[v].gate && g_ppv[v].env == 0.0f) break;
+    if (v == nv_n) { v = 0; for (int i = 1; i < nv_n; i++) if (g_ppv[i].age < g_ppv[v].age) v = i; }
+    pp_trigger(v, key, -1);
+    g_arp_gl_pv = v; g_arp_gl_pa = g_ppv[v].age;
+    g_arp_gl_note = g_arp_gl_n0 = key; g_arp_gl_pm = 1.0f; g_arp_gl_lfo = 0.0f;
+    g_arp_gl_nv = 0;
+    if (g_mel_level > 0.005f) {                         /* (the flute: a Lowrey note, as pk_arp_flute's) */
+        int sb = g_note_bank;
+        g_note_bank = 0;
+        note_on(key, 1);
+        g_note_bank = sb;
+        NoteVoice *nv = g_last_nv;
+        if (nv && nv->note_idx == key && nv->is_midi) {
+            nv->sustained = 0;
+            g_arp_gl_nv = nv; g_arp_gl_t0 = nv->t0; g_arp_gl_mf0 = nv->mf_rate;
+        }
+    }
+}
+static void pk_gl_retarget(int key, int on_again) {     /* slide to key, from where it is */
+    float from = g_midi_inc[g_arp_gl_note] * g_arp_gl_pm;
+    g_arp_gl_pm = from / g_midi_inc[key];
+    g_arp_gl_note = key;
+    PPVoice *p = &g_ppv[g_arp_gl_pv];
+    p->note = key;
+    if (on_again) { p->gate = 1; p->gate_left = -1; }
+    if (pk_gl_nv_ok()) {
+        g_arp_gl_nv->note_idx = key;
+        if (on_again && !g_arp_gl_nv->active) { g_arp_gl_nv->active = 1; if (g_arp_gl_nv->stage == 2) g_arp_gl_nv->stage = 1; }
+    }
+}
+static void pk_gl_release(void) {
+    if (g_arp_gl_pv >= 0 && g_ppv[g_arp_gl_pv].age == g_arp_gl_pa) g_ppv[g_arp_gl_pv].gate = 0;
+    if (pk_gl_nv_ok()) { g_arp_gl_nv->active = 0; g_arp_gl_nv->sustained = 0; }
+}
+static void pk_gl_apply(int frames, int keep) {   /* (keep: let go within POLYGLD's 0.15 s - still the lead) */                   /* the slide (and VIB), a block's: POCKET's voice and the flute */
+    const float sr = (float)FM1_AUDIO_RATE;
+    if (!pk_gl_alive(keep ? 2 : 1)) { g_arp_gl_pv = -1; g_arp_gl_note = -1; if (!pk_gl_nv_ok() || !g_arp_gl_nv->active) g_arp_gl_nv = 0; return; }
+    float tg = 0.002f + g_arp_glide * g_arp_glide * 0.6f;
+    float kk = expf(-(float)frames / (tg * sr));
+    float lp = log2f(g_arp_gl_pm) * kk;
+    g_arp_gl_pm = (lp > -0.0005f && lp < 0.0005f) ? 1.0f : exp2f(lp);
+    float vd = g_arp_vib * g_arp_vib * 2.0f;
+    g_arp_gl_lfo += 6.2831853f * 5.5f * (float)frames / sr;
+    if (g_arp_gl_lfo > 6.2831853f) g_arp_gl_lfo -= 6.2831853f;
+    float pmul = vd > 0.0f ? g_arp_gl_pm * exp2f(vd * sinf(g_arp_gl_lfo) / 12.0f) : g_arp_gl_pm;
+    PPVoice *p = &g_ppv[g_arp_gl_pv];
+    p->inc = p->tinc = pp_freq_inc(g_arp_gl_note) * pmul;
+    if (pk_gl_nv_ok()) {
+        g_arp_gl_nv->pmul = pmul;
+        g_arp_gl_nv->mf_rate = g_arp_gl_mf0 * (g_midi_inc[g_arp_gl_note] / g_midi_inc[g_arp_gl_n0]) * pmul;
+    }
+}
+static void pk_glide_run(int frames) {                  /* GLIDE on POCKET: one voice, sliding to the newest key held */
+    int target = g_arp_nk ? g_arp_key[g_arp_nk - 1] : -1;
+    if (target < 0) { if (pk_gl_alive(0)) pk_gl_release(); g_arp_gl_pv = -1; g_arp_gl_nv = 0; g_arp_gl_note = -1; return; }
+    if (!pk_gl_alive(0)) pk_gl_strike(target);
+    else if (target != g_arp_gl_note) pk_gl_retarget(target, 0);
+    pk_gl_apply(frames, 0);
+}
+
+/* ---- POLYGLD: chords hold, a lead glides (see ARP_PGLIDE) ---- */
+#define PG_WIN   1852u                                  /* (42 ms: a key waits this long to see if it's a chord) */
+#define PG_CHAIN 2205u                                  /* (50 ms: a key this soon after the chord's last finger joins it - hands roll) */
+#define PG_RETRO 4630u                                  /* (105 ms: a key this soon after the lead's, the lead's key still down: they were a chord) */
+#define PG_RECENT 6615u                                 /* (0.15 s: a lead let go this lately still slides to the next) */
+static struct { int key; int role; int mb; uint32_t t; } g_pg[ARP_KEYS];   /* (mb: came hard on a lead's heels) */   /* the keys it knows: role 0 waiting, 1 chord, 2 lead */
+static int g_pg_n = 0;
+static uint32_t g_pg_now = 0u, g_pg_chord_t = 0u, g_pg_rel_t = 0u;
+static int g_pg_chord_live = 0;
+static struct { int on, key, prev, fresh, was_rel; float pm; uint32_t t; } g_pg_undo;   /* (the last lead taken: undoable) */
+static void pg_lead_to(int key) {                       /* the lead: to this key - sliding from where it is, or struck */
+    if (g_bank == BANK_POCKET) {                        /* (POCKET: its voice) */
+        int recent = (g_pg_now - g_pg_rel_t) < PG_RECENT ? 2 : 0;
+        int alive = pk_gl_alive(recent);
+        g_pg_undo.key = key; g_pg_undo.prev = g_arp_gl_note; g_pg_undo.pm = g_arp_gl_pm; g_pg_undo.fresh = !alive;
+        g_pg_undo.was_rel = alive && !g_ppv[g_arp_gl_pv].gate;
+        if (alive) pk_gl_retarget(key, 1); else pk_gl_strike(key);
+        return;
+    }
+    NoteVoice *nv = g_arp_gl_nv;
+    int alive = nv && nv->t0 == g_arp_gl_t0 && g_arp_gl_note >= 0 &&
+                (nv->active || ((g_pg_now - g_pg_rel_t) < PG_RECENT && nv->env > 0.03f && nv->stage != 3));
+    g_pg_undo.key = key; g_pg_undo.prev = g_arp_gl_note; g_pg_undo.pm = g_arp_gl_pm; g_pg_undo.fresh = !alive;
+    g_pg_undo.was_rel = alive && !nv->active;
+    if (alive) {
+        float from = g_midi_inc[g_arp_gl_note] * g_arp_gl_pm;
+        nv->note_idx = key;
+        g_arp_gl_pm = from / g_midi_inc[key];
+        g_arp_gl_note = key;
+        if (!nv->active) { nv->active = 1; if (nv->stage == 2) nv->stage = 1; }   /* (let go a moment ago: on again, sliding) */
+        return;
+    }
+    arp_room(1);
+    note_on(key, 1);
+    nv = g_last_nv;
+    if (!nv || nv->note_idx != key) { g_arp_gl_nv = 0; g_arp_gl_note = -1; return; }
+    nv->sustained = 0;
+    g_arp_gl_nv = nv; g_arp_gl_t0 = nv->t0; g_arp_gl_note = g_arp_gl_n0 = key; g_arp_gl_mf0 = nv->mf_rate;
+    g_arp_gl_pm = 1.0f; g_arp_gl_lfo = 0.0f;
+}
+static int pg_undo_lead(void) {                        /* the lead just taken was a chord's first finger: give it back
+                                                           (1: given back - 0: it can't be, the lead's moved on or gone) */
+    NoteVoice *nv = g_arp_gl_nv;
+    g_pg_undo.on = 0;
+    if (g_bank == BANK_POCKET && g_arp_gl_pv >= 0) {   /* (a POCKET lead - one taken on another bank is a Lowrey note: below) */
+        if (!pk_gl_alive(1) || g_arp_gl_note != g_pg_undo.key) return 0;
+        if (g_pg_undo.fresh) {                          /* (its voice: the chord's note now, held as it is - and the flute's) */
+            if (pk_gl_nv_ok()) {
+                int k = -1;
+                for (int i = 0; i < ARP_SND && k < 0; i++) if (!g_arp_snd[i].nv) k = i;
+                if (k < 0) { k = 0; arp_let_go(0); }
+                nv->pmul = 1.0f; nv->mf_rate = g_arp_gl_mf0;
+                g_arp_snd[k].nv = nv; g_arp_snd[k].t0 = nv->t0; g_arp_snd[k].left = -1; g_arp_snd[k].mf0 = g_arp_gl_mf0;
+            }
+            g_ppv[g_arp_gl_pv].inc = g_ppv[g_arp_gl_pv].tinc = pp_freq_inc(g_pg_undo.key);
+            g_arp_gl_pv = -1; g_arp_gl_nv = 0; g_arp_gl_note = -1;
+            return 1;
+        }
+        pk_gl_retarget(g_pg_undo.prev, 0);
+        if (g_pg_undo.was_rel) pk_gl_release();
+        arp_play(g_pg_undo.key, -1);
+        return 1;
+    }
+    if (!nv || nv->t0 != g_arp_gl_t0 || g_arp_gl_note != g_pg_undo.key) return 0;
+    if (g_pg_undo.fresh) {                              /* struck fresh: it's the chord's note now, as it is */
+        int k = -1;
+        for (int i = 0; i < ARP_SND && k < 0; i++) if (!g_arp_snd[i].nv) k = i;
+        if (k < 0) { k = 0; arp_let_go(0); }
+        nv->pmul = 1.0f; nv->mf_rate = g_arp_gl_mf0;
+        g_arp_snd[k].nv = nv; g_arp_snd[k].t0 = nv->t0; g_arp_snd[k].left = -1; g_arp_snd[k].mf0 = g_arp_gl_mf0;
+        g_arp_gl_nv = 0; g_arp_gl_note = -1;
+        return 1;
+    }
+    {   /* (slid: back where it was - from where it's got to, no jump) */
+        float from = g_midi_inc[g_arp_gl_note] * g_arp_gl_pm;
+        nv->note_idx = g_pg_undo.prev; g_arp_gl_note = g_pg_undo.prev; g_arp_gl_pm = from / g_midi_inc[g_pg_undo.prev];
+    }
+    if (g_pg_undo.was_rel) nv->active = 0;
+    arp_room(1);
+    arp_play(g_pg_undo.key, -1);                        /* (and the chord's finger: its own note) */
+    return 1;
+}
+static void arp_run_pglide(int frames) {
+    const float sr = (float)FM1_AUDIO_RATE;
+    g_pg_now += (uint32_t)frames;
+    if (g_arp_nk == 0 && g_pg_n == 0 && !g_arp_gl_nv && g_arp_gl_pv < 0) return;
+    /* keys gone: their notes go (a chord's), or the lead slides back / lets go */
+    int k = 0, lead_gone = 0;
+    for (int i = 0; i < g_pg_n; i++) {
+        int still = 0;
+        for (int j = 0; j < g_arp_nk; j++) if (g_arp_key[j] == g_pg[i].key) still = 1;
+        if (still) { g_pg[k++] = g_pg[i]; continue; }
+        if (g_pg[i].role == 1) {
+            if (g_bank == BANK_POCKET)                  /* (POCKET: its voice holding that key's note) */
+                for (int v = 0; v < PP_VOICES; v++)
+                    if (v != g_arp_gl_pv && g_ppv[v].gate && g_ppv[v].gate_left < 0 && g_ppv[v].note == g_pg[i].key) { g_ppv[v].gate = 0; break; }
+            for (int a = 0; a < ARP_SND; a++)
+                if (g_arp_snd[a].nv && g_arp_snd[a].nv->t0 == g_arp_snd[a].t0 && g_arp_snd[a].nv->note_idx == g_pg[i].key) { arp_let_go(a); break; }
+        } else if (g_pg[i].role == 2 && g_pg[i].key == g_arp_gl_note) lead_gone = 1;
+    }
+    g_pg_n = k;
+    if (lead_gone) {
+        int back = -1; uint32_t bt = 0u;                /* (an earlier lead key still down: back there) */
+        for (int i = 0; i < g_pg_n; i++) if (g_pg[i].role == 2 && (back < 0 || g_pg[i].t >= bt)) { back = g_pg[i].key; bt = g_pg[i].t; }
+        if (back >= 0) pg_lead_to(back);
+        else {
+            NoteVoice *nv = g_arp_gl_nv;
+            if (g_bank == BANK_POCKET) pk_gl_release();
+            else if (nv && nv->t0 == g_arp_gl_t0) { nv->active = 0; nv->sustained = 0; }
+            g_pg_rel_t = g_pg_now;
+        }
+    }
+    /* keys new: waiting, unless they join a chord just struck */
+    for (int j = 0; j < g_arp_nk; j++) {
+        int has = 0;
+        for (int i = 0; i < g_pg_n; i++) if (g_pg[i].key == g_arp_key[j]) has = 1;
+        if (has || g_pg_n >= ARP_KEYS) continue;
+        g_pg[g_pg_n].key = g_arp_key[j]; g_pg[g_pg_n].t = g_pg_now; g_pg[g_pg_n].role = 0;
+        g_pg[g_pg_n].mb = g_pg_undo.on && g_pg_now - g_pg_undo.t < PG_RETRO;
+        g_pg_n++;
+    }
+    int nw = 0;
+    for (int i = 0; i < g_pg_n; i++) if (g_pg[i].role == 0) nw++;
+    for (int i = 0; i < g_pg_n; i++) {
+        if (g_pg[i].role != 0) continue;
+        int chord = nw >= 2 || (g_pg_chord_live && g_pg[i].t - g_pg_chord_t < PG_CHAIN);
+        if (!chord && g_pg[i].mb && g_pg_now - g_pg[i].t >= PG_WIN && g_pg_undo.on) {
+            /* soon after the lead's key, and that key's still down: the two were a chord (a finger late). (Let go
+             * by now: a melody played legato - it glides on.) */
+            int q = 0;
+            while (q < g_pg_n && !(g_pg[q].key == g_pg_undo.key && g_pg[q].role == 2)) q++;
+            if (q < g_pg_n && pg_undo_lead()) { g_pg[q].role = 1; chord = 1; g_pg_chord_live = 1; g_pg_chord_t = g_pg[i].t; }
+        }
+        if (chord) {                                    /* struck together (or rolled): a chord, held still */
+            g_pg[i].role = 1;
+            if (g_pg[i].t > g_pg_chord_t || !g_pg_chord_live) g_pg_chord_t = g_pg[i].t;   /* (chained: from its latest finger) */
+            g_pg_chord_live = 1;
+            arp_room(1);
+            arp_play(g_pg[i].key, -1);
+        } else if (g_pg_now - g_pg[i].t >= PG_WIN) {    /* alone: the lead */
+            g_pg[i].role = 2;
+            pg_lead_to(g_pg[i].key);
+            g_pg_undo.on = 1; g_pg_undo.t = g_pg[i].t;
+        }
+    }
+    {   /* (the lead sounding, no lead key down for its note - however it came to be: let go, never stuck) */
+        int own = 0;
+        for (int i = 0; i < g_pg_n; i++) if (g_pg[i].role == 2 && g_pg[i].key == g_arp_gl_note) own = 1;
+        if (!own) {
+            int on = (g_arp_gl_nv && g_arp_gl_nv->t0 == g_arp_gl_t0 && g_arp_gl_nv->active) ||
+                     (g_arp_gl_pv >= 0 && g_ppv[g_arp_gl_pv].age == g_arp_gl_pa && g_ppv[g_arp_gl_pv].gate);
+            if (on) {
+                if (g_arp_gl_nv && g_arp_gl_nv->t0 == g_arp_gl_t0) { g_arp_gl_nv->active = 0; g_arp_gl_nv->sustained = 0; }
+                if (g_arp_gl_pv >= 0 && g_ppv[g_arp_gl_pv].age == g_arp_gl_pa) g_ppv[g_arp_gl_pv].gate = 0;
+                g_pg_rel_t = g_pg_now;
+            }
+        }
+    }
+    if (g_pg_now - g_pg_chord_t >= PG_CHAIN) g_pg_chord_live = 0;
+    if (g_pg_undo.on && g_pg_now - g_pg_undo.t >= PG_RETRO + PG_WIN) g_pg_undo.on = 0;
+    /* the lead's slide (and VIB), as GLIDE's */
+    if (g_bank == BANK_POCKET) { if (g_arp_gl_pv >= 0) pk_gl_apply(frames, (g_pg_now - g_pg_rel_t) < PG_RECENT); return; }
+    NoteVoice *nv = g_arp_gl_nv;
+    if (!nv || nv->t0 != g_arp_gl_t0 || g_arp_gl_note < 0) return;
+    if (!nv->active && nv->env <= 0.03f) { g_arp_gl_nv = 0; g_arp_gl_note = -1; return; }
+    float tg = 0.002f + g_arp_glide * g_arp_glide * 0.6f;
+    float kk = expf(-(float)frames / (tg * sr));
+    float lp = log2f(g_arp_gl_pm) * kk;
+    g_arp_gl_pm = (lp > -0.0005f && lp < 0.0005f) ? 1.0f : exp2f(lp);
+    float vd = g_arp_vib * g_arp_vib * 2.0f;
+    g_arp_gl_lfo += 6.2831853f * 5.5f * (float)frames / sr;
+    if (g_arp_gl_lfo > 6.2831853f) g_arp_gl_lfo -= 6.2831853f;
+    nv->pmul = vd > 0.0f ? g_arp_gl_pm * exp2f(vd * sinf(g_arp_gl_lfo) / 12.0f) : g_arp_gl_pm;
+    nv->mf_rate = g_arp_gl_mf0 * (g_midi_inc[g_arp_gl_note] / g_midi_inc[g_arp_gl_n0]) * nv->pmul;
+}
+static void arp_run(int frames) {
+    {                                                   /* POCKET: its voices the ARP's while it plays it, the keys' again after */
+        int pk = g_bank == BANK_POCKET && arp_on();
+        if (pk != g_pk_arp) { for (int v = 0; v < PP_VOICES; v++) { g_ppv[v].gate = 0; g_ppv[v].gate_left = 0; } g_pk_arp = pk; }
+    }
+    if (arp_omni()) { arp_run_omni(frames); return; }
+    if (g_arp_om_live) {                                /* off (or left OMNI): its notes go; the chord, if held there, holds again */
+        g_arp_om_live = 0;
+        arp_om_all_go();
+        g_arp_nk = 0;
+        if (g_bank == BANK_OMNI && g_om_gate) { g_om_struck = 0; om_chord_on(); om_piano_chord_on(); }
+    }
+    if (!arp_on()) { if (g_arp_live) arp_stop(); g_arp_reset = 0; return; }
+    if (g_arp_reset) { g_arp_reset = 0; arp_all_go(); g_arp_sw_n = 0; g_pg_n = 0; g_arp_pos = -1; g_arp_sweep = -1; g_arp_acc = 1.0e9f; }
+    g_arp_live = 1;
+    const float sr = (float)FM1_AUDIO_RATE;
+    float step = 60.0f * sr / (float)(g_seq_bpm > 0 ? g_seq_bpm : 110) * ARP_RATE_BEATS[g_arp_rate];
+    /* its notes' gates */
+    for (int i = 0; i < ARP_SND; i++)
+        if (g_arp_snd[i].nv && g_arp_snd[i].left >= 0 && (g_arp_snd[i].left -= frames) <= 0) arp_let_go(i);
+    if (g_arp_mode == ARP_PGLIDE) { arp_run_pglide(frames); return; }
+    if (g_arp_mode == ARP_GLIDE && g_bank == BANK_POCKET) { pk_glide_run(frames); return; }
+    if (g_arp_mode == ARP_GLIDE) {                      /* GLIDE: one note, sliding to the newest key held */
+        int target = g_arp_nk ? g_arp_key[g_arp_nk - 1] : -1;
+        NoteVoice *nv = g_arp_gl_nv;
+        int alive = nv && nv->t0 == g_arp_gl_t0 && nv->active;
+        if (target < 0) {
+            if (alive) { nv->active = 0; nv->sustained = 0; }
+            g_arp_gl_nv = 0; g_arp_gl_note = -1;
+            return;
+        }
+        if (!alive) {                                   /* nothing sounding: struck */
+            note_on(target, 1);
+            nv = g_last_nv;
+            if (!nv || nv->note_idx != target) return;
+            nv->sustained = 0;
+            g_arp_gl_nv = nv; g_arp_gl_t0 = nv->t0; g_arp_gl_note = g_arp_gl_n0 = target; g_arp_gl_mf0 = nv->mf_rate;
+            g_arp_gl_pm = 1.0f; g_arp_gl_lfo = 0.0f;
+        } else if (target != g_arp_gl_note) {           /* held: slide there, from where it is */
+            float from = g_midi_inc[g_arp_gl_note] * g_arp_gl_pm;
+            nv->note_idx = target;
+            g_arp_gl_pm = from / g_midi_inc[target];
+            g_arp_gl_note = target;
+        }
+        float tg = 0.002f + g_arp_glide * g_arp_glide * 0.6f;   /* (2 ms .. 0.6 s: POCKET's GLIDER's) */
+        float k = expf(-(float)frames / (tg * sr));
+        float lp = log2f(g_arp_gl_pm) * k;
+        g_arp_gl_pm = (lp > -0.0005f && lp < 0.0005f) ? 1.0f : exp2f(lp);
+        float vd = g_arp_vib * g_arp_vib * 2.0f;          /* VIB: up to 2 semitones, at 5.5 Hz (POCKET's GLIDER's) */
+        g_arp_gl_lfo += 6.2831853f * 5.5f * (float)frames / sr;
+        if (g_arp_gl_lfo > 6.2831853f) g_arp_gl_lfo -= 6.2831853f;
+        nv->pmul = vd > 0.0f ? g_arp_gl_pm * exp2f(vd * sinf(g_arp_gl_lfo) / 12.0f) : g_arp_gl_pm;
+        nv->mf_rate = g_arp_gl_mf0 * (g_midi_inc[target] / g_midi_inc[g_arp_gl_n0]) * nv->pmul;   /* (the flute too) */
+        return;
+    }
+    if (g_arp_mode == ARP_SWEEP && g_bank == BANK_POCKET) {   /* SWEEPER on POCKET: a voice for each key, held, down the octaves */
+        for (int v = 0; v < PP_VOICES; v++) {
+            PPVoice *p = &g_ppv[v];
+            if (v < g_arp_nk && v < g_pk_max) { if (!p->gate || p->note != g_arp_key[v]) pp_trigger(v, g_arp_key[v], -1); }
+            else p->gate = 0;
+        }
+        if (!g_arp_nk) return;
+        g_arp_acc += (float)frames;
+        if (g_arp_acc >= step) {
+            g_arp_acc = g_arp_acc > 1.0e8f ? 0.0f : g_arp_acc - step;
+            g_arp_sweep = (g_arp_sweep + 1) % g_arp_oct;
+            for (int v = 0; v < PP_VOICES && v < g_arp_nk; v++)
+                g_ppv[v].inc = g_ppv[v].tinc = pp_freq_inc(g_ppv[v].note) / (float)(1 << g_arp_sweep);
+        }
+        return;
+    }
+    if (g_arp_mode == ARP_SWEEP) {                      /* SWEEPER (POCKET's): the keys held sound on, stepping down the octaves */
+        for (int i = 0; i < ARP_SND; i++) {             /* keys gone: their notes go */
+            if (!g_arp_snd[i].nv) continue;
+            int still = 0;
+            for (int j = 0; j < g_arp_nk; j++) if (g_arp_key[j] == g_arp_snd[i].nv->note_idx) still = 1;
+            if (!still || g_arp_snd[i].nv->t0 != g_arp_snd[i].t0) arp_let_go(i);
+        }
+        int k = 0;                                      /* (keys gone: struck no more) */
+        for (int i = 0; i < g_arp_sw_n; i++) {
+            int still = 0;
+            for (int j = 0; j < g_arp_nk; j++) if (g_arp_key[j] == g_arp_sw[i]) still = 1;
+            if (still) g_arp_sw[k++] = g_arp_sw[i];
+        }
+        g_arp_sw_n = k;
+        for (int j = 0; j < g_arp_nk; j++) {            /* new keys: their notes, held (once: one taken for another note stays gone) */
+            int has = 0;
+            for (int i = 0; i < g_arp_sw_n; i++) if (g_arp_sw[i] == g_arp_key[j]) has = 1;
+            if (has || g_arp_sw_n >= ARP_KEYS) continue;
+            g_arp_sw[g_arp_sw_n++] = g_arp_key[j];
+            arp_room(1);
+            arp_play(g_arp_key[j], -1);
+        }
+        if (!g_arp_nk) return;
+        g_arp_acc += (float)frames;
+        if (g_arp_acc >= step) {
+            g_arp_acc = g_arp_acc > 1.0e8f ? 0.0f : g_arp_acc - step;
+            g_arp_sweep = (g_arp_sweep + 1) % g_arp_oct;
+            float m = 1.0f / (float)(1 << g_arp_sweep);
+            for (int i = 0; i < ARP_SND; i++)
+                if (g_arp_snd[i].nv) {
+                    g_arp_snd[i].nv->pmul = m; g_arp_snd[i].nv->mf_rate = g_arp_snd[i].mf0 * m;
+                    if (g_arp_snd[i].nv->bank == BANK_NES) g_xh_rs[g_arp_snd[i].nv - g_pool] |= XH_RS_STRUCK;   /* (SAMPLES: its
+                                                       XYLO voices struck again each step - they'd fade out held) */
+                }
+        }
+        return;
+    }
+    if (!g_arp_nk) return;
+    g_arp_acc += (float)frames;
+    if (g_arp_acc < step) return;
+    g_arp_acc = g_arp_acc > 1.0e8f ? 0.0f : g_arp_acc - step;
+    int gate = (int)(g_arp_gate * step);
+    if (gate < frames) gate = frames;
+    if (g_arp_gate >= 0.99f) for (int i = 0; i < ARP_SND; i++) if (g_arp_snd[i].nv) arp_let_go(i);   /* (all the way: one into the next) */
+    if (g_arp_mode == ARP_CASCADE) {                    /* CASCADE (POCKET's): every key again, each in its own octave */
+        int sh[ARP_KEYS];
+        g_arp_cs_l = (g_arp_cs_l + 1) & 3;
+        if (++g_arp_cs_c2 > 2) g_arp_cs_c2 = 0;
+        for (int v = 0; v < g_arp_nk; v++) sh[v] = arp_cs_shift(g_arp_cs_l, g_arp_cs_c2, v);
+        int n = arp_room(g_arp_nk < ARP_SND ? g_arp_nk : ARP_SND);    /* (no more than fit: the newest keys) */
+        for (int v = g_arp_nk - n; v < g_arp_nk; v++) arp_play(g_arp_key[v] + sh[v], gate);
+        return;
+    }
+    arp_room(1);
+    arp_play(arp_next_note(), gate);
 }
 
 /* the sequencer's own notes are note_on(note, 2): true pitch, kept apart
@@ -8530,10 +12641,12 @@ static uint32_t g_seq_rec_t0[128];
 
 static void seq_pat_store(int p) {           /* the pattern on, into the bank */
     SeqPat *d = &g_seq_bank[p];
+    SeqPatX *x = &g_seq_bankx[p];
     for (int i = 0; i < SEQ_STEPS; i++) for (int k = 0; k < 4; k++) {
-        d->n[i][k] = g_seq[i][k];
-        uint32_t q = (g_seq_nlen[i][k] + 3u) / 6u;
-        d->q[i][k] = (uint8_t)(g_seq_nlen[i][k] ? (q < 1u ? 1u : (q > 255u ? 255u : q)) : 0u);
+        uint32_t q = (g_seq_nlen[i][k] + 3u) / 6u;   /* (255: all 64 steps - 256 quarters) */
+        uint8_t qq = (uint8_t)(g_seq_nlen[i][k] ? (q < 1u ? 1u : (q > 255u ? 255u : q)) : 0u);
+        if (i < SEQ_HALF) { d->n[i][k] = g_seq[i][k]; d->q[i][k] = qq; }
+        else { x->n[i - SEQ_HALF][k] = g_seq[i][k]; x->q[i - SEQ_HALF][k] = qq; }
     }
     d->len = (uint8_t)g_seq_len;
     d->gate = (uint8_t)(g_seq_gate * 100.0f + 0.5f);
@@ -8541,9 +12654,12 @@ static void seq_pat_store(int p) {           /* the pattern on, into the bank */
 }
 static void seq_pat_fetch(int p) {           /* a pattern from the bank, on */
     const SeqPat *d = &g_seq_bank[p];
+    const SeqPatX *x = &g_seq_bankx[p];
     for (int i = 0; i < SEQ_STEPS; i++) for (int k = 0; k < 4; k++) {
-        g_seq[i][k] = d->n[i][k] <= 127u ? d->n[i][k] : 0u;
-        g_seq_nlen[i][k] = (uint16_t)(d->q[i][k] * 6u);
+        uint8_t n = i < SEQ_HALF ? d->n[i][k] : x->n[i - SEQ_HALF][k];
+        uint8_t q = i < SEQ_HALF ? d->q[i][k] : x->q[i - SEQ_HALF][k];
+        g_seq[i][k] = n <= 127u ? n : 0u;
+        g_seq_nlen[i][k] = (uint16_t)(q == 255u ? 24u * SEQ_STEPS : q * 6u);   /* (255: all 64 steps) */
     }
     g_seq_len = (d->len >= 1u && d->len <= SEQ_STEPS) ? d->len : 16;
     g_seq_gate = (d->gate >= 10u && d->gate <= 100u) ? (float)d->gate / 100.0f : 0.5f;
@@ -8706,6 +12822,7 @@ static void seq_clear_step(int st) {
     g_seq_ver++;
 }
 /* once per audio block */
+static int met_live(void) { return g_met_on && ((g_seq_play && g_seq_rec) || (g_dseq_play && g_dseq_rec)); }
 static void seq_run(int frames) {
     if (g_seq_req_clear) {
         g_seq_req_clear = 0;
@@ -8735,8 +12852,13 @@ static void seq_run(int frames) {
                 g_seq_tick = (uint32_t)((x - (float)st) * (float)len);
                 if (g_seq_tick >= len) g_seq_tick = len - 1u;
                 if (g_seq_tick < 4u) seq_trigger();   /* just on the step: it plays; later, the next one does */
-            } else
+                g_met_n = g_seq_tick < 4u ? g_seq_step : g_seq_step + 1;
+                if (g_seq_tick < 4u) met_step(g_met_n, 0);
+                else g_met_n--;                  /* (the next step: counted when it comes) */
+            } else {
                 seq_trigger();
+                g_met_n = 0; met_step(0, 0);
+            }
         } else if (!on && g_seq_play) {
             g_seq_play = 0;
             seq_release();
@@ -8780,7 +12902,36 @@ static void seq_run(int frames) {
                 g_seq_next = -1;
             }
             seq_trigger();
+            met_step(++g_met_n, 0);
         }
+    }
+}
+
+/* MIDI CCs (v380): volume and expression scale the output (eased); the sustain pedal holds MIDI notes let go */
+static float g_cc_vol = 1.0f, g_cc_expr = 1.0f, g_cc_g = 1.0f;
+static int g_sus_on = 0;
+static uint8_t g_sus_s[128];           /* (single: the note let go under the pedal) */
+static uint16_t g_sus_m[128];          /* (MULTI: per channel) */
+static uint8_t g_midi_arp[128];        /* (each note: whether it went to the ARP) */
+static void midi_off_single(int nt) {
+    if (g_midi_arp[nt]) { arp_key(nt, 0); g_midi_arp[nt] = 0u; } else note_off(nt, 1);
+}
+static void midi_off_multi(int ch, int nt) {
+    for (int k = 0; k < 5; k++) if (k != BANK_RHYTHM && g_bank_ch[k] == ch) note_off_ch(nt, 1, ch);
+}
+static void sus_release(void) {
+    g_sus_on = 0;
+    for (int nt = 0; nt < 128; nt++) {
+        if (g_sus_s[nt]) { g_sus_s[nt] = 0u; midi_off_single(nt); }
+        if (g_sus_m[nt]) { for (int c = 0; c < 16; c++) if (g_sus_m[nt] & (1u << c)) midi_off_multi(c + 1, nt); g_sus_m[nt] = 0u; }
+    }
+}
+static void midi_panic(void) {
+    for (int nt = 0; nt < 128; nt++) { g_sus_s[nt] = 0u; g_sus_m[nt] = 0u; }
+    g_sus_on = 0;
+    for (int nt = 0; nt < 128; nt++) {
+        if (g_midi_arp[nt]) { arp_key(nt, 0); g_midi_arp[nt] = 0u; }
+        note_off(nt, 1);
     }
 }
 
@@ -8790,6 +12941,45 @@ static void handle_midi_packet(uint32_t pkt) {
     uint8_t d1 = FM1_MIDI_DATA1(pkt);
     uint8_t d2 = FM1_MIDI_DATA2(pkt);
 
+    if (msg_type == 0xE0u) {                       /* PITCH BEND: 14 bits, 8192 the middle */
+        int v = ((int)(d2 & 0x7Fu) << 7) | (int)(d1 & 0x7Fu);
+        float m = exp2f((float)(v - 8192) * (1.0f / 8192.0f) * (float)g_pb_range * (1.0f / 12.0f));
+        if (g_midi_multi) {
+            int ch = (int)(status & 0x0Fu) + 1;
+            for (int k = 0; k < 5; k++) if (k != BANK_RHYTHM && g_bank_ch[k] == ch) g_pb_tgt[k] = m;
+        } else for (int k = 0; k < 6; k++) g_pb_tgt[k] = m;
+        return;
+    }
+    if (msg_type == 0xB0u) {                       /* RPN 0 (pitch bend sensitivity): CC 101, 100 = 0, 0; then CC 6 */
+        static uint8_t rpn_m = 127u, rpn_l = 127u;
+        uint8_t cc = d1 & 0x7Fu, val = d2 & 0x7Fu;
+        const float f = (float)val * (1.0f / 127.0f);
+        if (cc == 1u) {                            /* the mod wheel: HAMMOND - LESLIE SLOW / FAST; FARFISA - its VIBRATO tab; else VIB depth */
+            if (g_hm && !g_org) { if (g_hm_les) g_hm_les = val >= 64u ? 2 : 1; }
+            else if (g_hm && g_org) { if (g_bank == 0) g_voice_on[4] = val >= 64u; else g_ff_lit[4] = val >= 64u; }
+            else { g_vib = f; if (g_vib > 0.004f) g_vib_last = g_vib; }
+        }
+        else if (cc == 7u) g_cc_vol = f * f;
+        else if (cc == 11u) g_cc_expr = f * f;
+        else if (cc == 64u) { if (val >= 64u) g_sus_on = 1; else if (g_sus_on) sus_release(); }
+        else if (cc == 71u) { g_warm = f; if (g_warm > 0.004f) g_warm_last = g_warm; }
+        else if (cc == 72u) g_decay = f;
+        else if (cc == 73u) g_attack = f;
+        else if (cc == 74u) g_filter_cutoff = f;
+        else if (cc == 91u) g_rev_mix = f;
+        else if (cc == 94u) g_dly_mix = f;
+        else if (cc == 95u) g_dly_time = f;
+        else if (cc == 120u || cc == 123u) midi_panic();
+        else if (cc == 121u) {                     /* reset: expression, the pedal, the bend */
+            g_cc_expr = 1.0f; if (g_sus_on) sus_release();
+            for (int k = 0; k < 6; k++) g_pb_tgt[k] = 1.0f;
+        }
+        if (cc == 101u) rpn_m = val;
+        else if (cc == 100u) rpn_l = val;
+        else if (cc == 6u && rpn_m == 0u && rpn_l == 0u) g_pb_range = val < 1u ? 1 : (val > 24u ? 24 : (int)val);
+        return;
+    }
+
     /* MULTI: the channel picks the bank(s), whatever is on screen */
     if (g_midi_multi && (msg_type == 0x90u || msg_type == 0x80u)) {
         int ch = (int)(status & 0x0Fu) + 1, note = (int)(d1 & 0x7Fu);
@@ -8798,12 +12988,13 @@ static void handle_midi_packet(uint32_t pkt) {
             if (g_bank_ch[k] != ch) continue;
             if (k == BANK_RHYTHM) { if (on) drum_note(note, 1); continue; }
             if (on) {
+                g_sus_m[note] &= (uint16_t)~(1u << (ch - 1));
                 g_note_bank = k; g_note_ch = ch;
                 note_on(note, 1);
                 g_note_bank = -1;
                 if (k == g_bank) seq_rec_note(note);   /* the bank you are on records into the sequencer */
             } else {
-                note_off_ch(note, 1, ch);
+                if (g_sus_on) g_sus_m[note] |= (uint16_t)(1u << (ch - 1)); else note_off_ch(note, 1, ch);
                 if (k == g_bank) seq_rec_off(note);
             }
         }
@@ -8811,17 +13002,16 @@ static void handle_midi_packet(uint32_t pkt) {
     }
     /* MIDI notes play at their real pitch: no octave folding, and the
      * FM-1's octave buttons don't move them */
-    if (msg_type == 0x90u) {
-        if (d2 > 0u) {
-            note_on((int)(d1 & 0x7Fu), 1);
-            seq_rec_note((int)(d1 & 0x7Fu));
-        } else {
-            note_off((int)(d1 & 0x7Fu), 1);
-            seq_rec_off((int)(d1 & 0x7Fu));
-        }
-    } else if (msg_type == 0x80u) {
-        note_off((int)(d1 & 0x7Fu), 1);
-        seq_rec_off((int)(d1 & 0x7Fu));
+    if (msg_type == 0x90u && d2 > 0u) {
+        int nt = (int)(d1 & 0x7Fu);
+        if (g_sus_s[nt]) { g_sus_s[nt] = 0u; midi_off_single(nt); }   /* (struck again under the pedal: the old one goes) */
+        g_midi_arp[nt] = arp_on() ? 1u : 0u;
+        if (g_midi_arp[nt]) arp_key(nt, 1); else note_on(nt, 1);
+        seq_rec_note(nt);
+    } else if (msg_type == 0x90u || msg_type == 0x80u) {
+        int nt = (int)(d1 & 0x7Fu);
+        if (g_sus_on) g_sus_s[nt] = 1u; else midi_off_single(nt);
+        seq_rec_off(nt);
     }
 }
 
@@ -8837,7 +13027,22 @@ static float clamp01(float x) {
 static void pp_all_off(void);
 static void switch_bank(int nb) {
     int snd = (g_bank == BANK_RHYTHM) ? g_snd_bank : g_bank;
-    if (snd == BANK_POCKET || nb == BANK_POCKET) pp_all_off();   /* keys let go elsewhere never reach POCKET: start clean */
+    if (snd == 0 && nb != 0 && nb != BANK_RHYTHM) g_orgs = 0;   /* (ORGANS mode: over) */
+    if (g_hm && snd == 0 && nb != 0 && nb != BANK_RHYTHM) {   /* HAMMOND: leaving bank A (SELECT, a held button) ends it - back
+                                                             there it's the Lowrey; its buttons are kept for next time
+                                                             (the RHYTHM bank: it plays on under the drums) */
+        hm_exit();
+    }
+    /* HOLD: the chord held carries over into POCKET, and out of it (as between the other banks) */
+    int pk_in = g_hold_on && nb == BANK_POCKET && snd != BANK_POCKET && snd != BANK_OMNI && !g_midi_multi;
+    int pk_out = g_hold_on && snd == BANK_POCKET && nb != BANK_POCKET && nb != BANK_RHYTHM && nb != BANK_OMNI && !g_midi_multi;
+    int pk_keep[PP_VOICES], npk = 0;
+    if (pk_out) for (int j = 0; j < PP_VOICES; j++) if (g_pp_held[j]) pk_keep[npk++] = g_pp_held[j];
+    if (snd == BANK_POCKET || nb == BANK_POCKET) pp_all_off();
+    if (snd == BANK_POCKET && nb != BANK_POCKET && nb != BANK_RHYTHM)   /* leaving POCKET: its voices stop here - else they
+                                                    waited, frozen, and came back mid-note the next time in (XYLO: a pop) */
+        { for (int v = 0; v < PP_VOICES; v++) { g_ppv[v].env = 0.0f; g_ppv[v].gate = 0; } }   /* keys let go elsewhere never
+                                                                                            reach POCKET: start clean */
     if (snd == BANK_OMNI && nb != BANK_OMNI && nb != BANK_RHYTHM) om_all_off();   /* (to the RHYTHM bank: it keeps playing) */
     if (nb == BANK_OMNI && snd != BANK_OMNI) om_all_off();
     if (nb == BANK_OMNI && snd == BANK_OMNI) om_resync();          /* back from the RHYTHM bank */
@@ -8848,18 +13053,54 @@ static void switch_bank(int nb) {
         for (uint32_t v = 0u; v < NUM_VOICES; v++) g_voice_on[v] = g_bank_voices[nb][v];
     }
     g_bank = nb;
+    if (pk_in) {                                    /* the pool's held notes: POCKET's held notes */
+        for (uint32_t q = 0u; q < MAX_NOTES; q++) {
+            NoteVoice *v = &g_pool[q];
+            if (!v->sustained || v->om_ch || v->ab) continue;
+            int nt = v->is_midi ? v->note_idx : 53 + v->note_idx + 12 * g_octave_shift;
+            if (!v->is_midi && v->note_idx >= 0 && v->note_idx < 32) g_pp_keymidi[v->note_idx] = nt;
+            pp_note_on(nt);
+        }
+    }
+    if (pk_out) {                                   /* POCKET's held notes: held in this bank (any the flute holds already are) */
+        for (int k = 0; k < npk; k++) {
+            int have = 0;
+            for (uint32_t q = 0u; q < MAX_NOTES; q++) {
+                NoteVoice *v = &g_pool[q];
+                int nt = v->is_midi ? v->note_idx : 53 + v->note_idx + 12 * g_octave_shift;
+                if (v->sustained && nt == pk_keep[k]) have = 1;
+            }
+            if (!have && pk_keep[k] >= 0 && pk_keep[k] < 128) {
+                note_on(pk_keep[k], 1);
+                if (g_last_nv && g_last_nv->is_midi && g_last_nv->note_idx == pk_keep[k]) g_last_nv->active = 0;   /* (held by HOLD only: no key to let go) */
+            }
+        }
+    }
     g_need_full_clear = 1;
 }
 
+static int arp_on(void);
+static uint8_t g_nes_lit_at[NUM_VOICES];       /* SAMPLES: when each voice was lit (a count; the oldest lit: the first picked) */
+static uint8_t g_nes_lit_n = 0u;
+/* SAMPLES: no more than 7 lit (all 8 overloaded it, arpeggiated or not) - the first one picked goes */
+static void nes_arp_seven(int keep) {
+    if (g_bank != BANK_NES) return;
+    int n = 0, old = -1;
+    for (int v = 0; v < NUM_VOICES; v++)
+        if (g_voice_on[v]) {
+            n++;
+            if (v != keep && (old < 0 || (uint8_t)(g_nes_lit_n - g_nes_lit_at[v]) > (uint8_t)(g_nes_lit_n - g_nes_lit_at[old]))) old = v;
+        }
+    if (n >= 8 && old >= 0) g_voice_on[old] = 0;
+}
 static void voice_tap(uint32_t v) {
     if (g_bank == BANK_OMNI) {                   /* OMNI: the voices on or off, or a chord type */
         if (v < 4u) g_om_on[v] = !g_om_on[v];
         else g_om_type = (g_om_type == OM_BTN_TYPE[v]) ? OM_MAJ : OM_BTN_TYPE[v];
         return;
     }
-    if (g_bank == BANK_POCKET) {                 /* POCKET: a mode, or the BUTTON */
-        if (v < PP_MODES) { if ((int)v != g_pp_mode) { g_pp_mode = (int)v; g_need_full_clear = 1; } }
-        else { pp_button(); g_need_full_clear = 1; }
+    if (g_bank == BANK_POCKET) {                 /* POCKET: a voice lit or not */
+        g_pk_lit ^= (uint8_t)(1u << PK_OF_BTN[v]);
         return;
     }
     if (g_bank == BANK_RHYTHM) {
@@ -8877,12 +13118,24 @@ static void voice_tap(uint32_t v) {
         }
         return;
     }
+    if (g_hm && g_org && g_bank == 0 && v >= 5u && g_ff_boost) { g_ff_boost = 0; g_voice_on[v] = 1; return; }   /* (v387: a voice
+                                                   tab with a BOOSTER on: the BOOSTER off, that tab on - never dead) */
     else g_voice_on[v] = !g_voice_on[v];
+    if (g_bank == BANK_NES && g_voice_on[v]) { g_nes_lit_at[v] = ++g_nes_lit_n; nes_arp_seven((int)v); }
+    if (g_bank == BANK_NES && g_voice_on[v] && (XH_RS_STRUCK & LAYER_BIT(v)))   /* SAMPLES: a struck voice lit on notes held
+                                                                                    (HOLD, or keys down): struck on them now
+                                                                                    (frozen ones: as loud as they're held) */
+        for (uint32_t s = 0u; s < MAX_NOTES; s++)
+            if ((g_pool[s].active || g_pool[s].sustained) && g_pool[s].env > 0.0f && g_pool[s].bank == BANK_NES)
+                g_xh_rs[s] |= (uint8_t)LAYER_BIT(v);
 }
 
 static void process_controls(void) {
+    if (g_hm) hm_update();                       /* HAMMOND: its tables for the buttons lit (rebuilt only if they changed) */
+    else if (g_bank == BANK_OMNI && g_om_on[0] && g_om_bsel == OM_FF) ff_update(g_ff_lit);   /* (v386: OMNI's FARFISA - its tabs as left) */
     uint32_t released = 0u;
     uint32_t pressed = fm1_input_edges(&released);
+    nes_arp_seven(-1);                           /* (SAMPLES with all 8 lit - from a save, say: the first picked goes) */
 
     /* SAVE: a short press opens/closes its screen (on release); holding it
      * for 0.6 s switches the Mellotron flute between its last level (90% at start-up) and 0% */
@@ -8941,21 +13194,34 @@ static void process_controls(void) {
 
     /* HOME: a tap goes home (as before); holding it 0.6 s goes to bank A,
      * the Lowrey bank. Each bank keeps its own voice buttons. */
-    static int home_down = 0, home_long = 0;
+    static int home_down = 0, home_long = 0, home_ff = 0;
     static uint32_t home_t0 = 0u;
     if ((pressed & (1u << FM1_BTN_HOME)) != 0u) {
-        g_view = VIEW_HOME;
+        home_ff = g_hm && g_org && g_bank == 0 && g_view == VIEW_HOME;   /* (FARFISA, on its screen: a tap is the BOOSTER - v387) */
+        if (g_bank == BANK_RHYTHM && g_view == VIEW_HOME) {   /* RHYTHM's screen: back to the synths (the bank it came from) */
+            switch_bank(g_snd_bank);
+            g_need_full_clear = 1;
+        }
+        g_view = VIEW_HOME;                    /* (the drum sequencer: back to RHYTHM's screen) */
         home_down = 1;
         home_long = 0;
         home_t0 = g_tick_ms;
     }
     if (home_down && !home_long && (g_tick_ms - home_t0) >= 600u) {
         home_long = 1;
+        if (g_orgs && g_bank == 0) {               /* ORGANS mode: back to the bank hold EDIT came from */
+            g_orgs = 0;
+            if (g_org_from == 100) { if (g_hm) org_switch(1); else { g_org = 1; hm_enter(); } }   /* (the FARFISA stop) */
+            else { if (g_hm) hm_exit(); if (g_org_from != 0) switch_bank(g_org_from); }
+        } else if (g_hm && g_bank == 0) hm_exit();  /* (the FARFISA stop: the Lowrey) */
+        else
         switch_bank(0);
         g_view = VIEW_HOME;
         g_need_full_clear = 1;
     }
     if ((released & (1u << FM1_BTN_HOME)) != 0u) {
+        if (home_down && !home_long && home_ff && g_hm && g_org && g_bank == 0) g_ff_boost = (g_ff_boost + 1) & 3;   /* (FARFISA: BOOSTER
+                                                   off, MULTI-TONE, MULTI-TONE bright, ALL) */
         home_down = 0;
     }
 
@@ -8987,7 +13253,9 @@ static void process_controls(void) {
     if ((pressed & (1u << FM1_BTN_FX)) != 0u) { fx_down = 1; fx_long = 0; fx_t0 = g_tick_ms; }
     if (fx_down && !fx_long && (g_tick_ms - fx_t0) >= 600u) {
         fx_long = 1;
-        if (g_view == VIEW_FX_WARM) warm_toggle(); else tape_toggle();   /* (on WARMTH's page: WARMTH) */
+        if (g_view == VIEW_FX_WARM) warm_toggle(); else if (g_view == VIEW_FX_VIB) vib_toggle();
+        else if (g_view == VIEW_FX_CRUSH) crush_toggle(); else tape_toggle();   /* (on WARMTH's page:
+                                                                                                 WARMTH; VIBRATO's: VIBRATO) */
     }
     if ((released & (1u << FM1_BTN_FX)) != 0u) {
         if (fx_down && !fx_long) {
@@ -8998,6 +13266,10 @@ static void process_controls(void) {
             } else if (g_view == VIEW_FX_TAPE) {
                 g_view = VIEW_FX_WARM;
             } else if (g_view == VIEW_FX_WARM) {
+                g_view = VIEW_FX_VIB;
+            } else if (g_view == VIEW_FX_VIB) {
+                g_view = VIEW_FX_CRUSH;
+            } else if (g_view == VIEW_FX_CRUSH) {
                 g_view = VIEW_HOME;
             } else {
                 g_view = VIEW_FX_REVERB;
@@ -9019,7 +13291,7 @@ static void process_controls(void) {
     if ((released & (1u << FM1_BTN_GLO)) != 0u) { glo_tap = glo_down && !glo_long; glo_down = 0; }
 
     /* SEQ: a tap toggles its voice (on release); holding it 0.6 s opens
-     * the sequencer screen, or leaves it */
+     * the sequencer screen - and on one sequencer, swaps to the other (HOME leaves) */
     static int seq_down = 0, seq_long = 0;
     static uint32_t seq_t0 = 0u;
     int seq_tap = 0;
@@ -9030,21 +13302,28 @@ static void process_controls(void) {
     }
     if (seq_down && !seq_long && (g_tick_ms - seq_t0) >= 600u) {
         seq_long = 1;
-        if (g_bank == BANK_RHYTHM || g_view == VIEW_DSEQ)   /* on the RHYTHM bank: the drum sequencer */
-            g_view = (g_view == VIEW_DSEQ) ? VIEW_HOME : VIEW_DSEQ;
-        else
-            g_view = (g_view == VIEW_SEQ) ? VIEW_HOME : VIEW_SEQ;
+        if (g_view == VIEW_DSEQ) {                       /* the drum sequencer: over to the note sequencer (on the synths) */
+            if (g_bank == BANK_RHYTHM) switch_bank(g_snd_bank);
+            g_view = VIEW_SEQ;
+        } else if (g_view == VIEW_SEQ) {                 /* the note sequencer: over to the drum sequencer (on RHYTHM) */
+            if (g_bank != BANK_RHYTHM) switch_bank(BANK_RHYTHM);
+            g_view = VIEW_DSEQ;
+        } else                                           /* elsewhere: RHYTHM's drum sequencer, the synths' note sequencer */
+            g_view = (g_bank == BANK_RHYTHM) ? VIEW_DSEQ : VIEW_SEQ;
+        g_need_full_clear = 1;
     }
     if ((released & (1u << FM1_BTN_SEQ)) != 0u) {
         seq_tap = seq_down && !seq_long;
         seq_down = 0;
     }
 
-    /* ENV, LFO and ARP: a tap toggles its voice (on release); holding one
+    /* ENV, LFO and ARP: a tap toggles its voice (on release); holding ENV or LFO
      * 0.6 s goes to its bank - ENV: bank B (PS-20 ...), LFO: bank C (after
-     * Broadcast), ARP: WAVES - and holding it again goes back to bank A */
+     * Broadcast) - and holding it again goes back to bank A. Holding ARP opens the
+     * ARPEGGIATOR's window (again: back); WAVES is on SELECT. In the window a tap
+     * of ARP turns the arp on or off. */
     static const uint32_t BANK_BTN[3] = { FM1_BTN_ENV, FM1_BTN_LFO, FM1_BTN_ARP };
-    static const int BANK_OF[3] = { 1, 2, 4 };
+    static const int BANK_OF[3] = { 1, 2, 0 };   /* (ARP: its window, not a bank) */
     static int bk_down[3], bk_long[3];
     static uint32_t bk_t0[3];
     int bk_tap[3] = { 0, 0, 0 };
@@ -9053,9 +13332,14 @@ static void process_controls(void) {
         if ((pressed & bit) != 0u) { bk_down[k] = 1; bk_long[k] = 0; bk_t0[k] = g_tick_ms; }
         if (bk_down[k] && !bk_long[k] && (g_tick_ms - bk_t0[k]) >= 600u) {
             bk_long[k] = 1;
-            switch_bank((g_bank == BANK_OF[k]) ? 0 : BANK_OF[k]);
-            if (!is_home_page(g_view)) g_view = VIEW_HOME;
-            g_need_full_clear = 1;
+            if (BANK_BTN[k] == FM1_BTN_ARP) {
+                g_view = g_view == VIEW_ARP ? VIEW_HOME : VIEW_ARP;
+                g_need_full_clear = 1;
+            } else {
+                switch_bank((g_bank == BANK_OF[k]) ? 0 : BANK_OF[k]);
+                if (!is_home_page(g_view)) g_view = VIEW_HOME;
+                g_need_full_clear = 1;
+            }
         }
         if ((released & bit) != 0u) { bk_tap[k] = bk_down[k] && !bk_long[k]; bk_down[k] = 0; }
     }
@@ -9069,7 +13353,10 @@ static void process_controls(void) {
     int in_dseq = (g_view == VIEW_DSEQ);              /* the drum sequencer: the same, for the drums */
     if (in_seq || in_dseq) {
         if ((pressed & (1u << FM1_BTN_PLAY)) != 0u) {
-            if (in_dseq) g_dseq_req_play = !g_dseq_play;
+            if (g_play_together) {                    /* PLAY MODE TOGETHER: both start (from the top, in step) or both stop */
+                int on = !(g_seq_play || g_dseq_play);
+                g_seq_req_play = on; g_dseq_req_play = on;
+            } else if (in_dseq) g_dseq_req_play = !g_dseq_play;
             else g_seq_req_play = !g_seq_play;
         }
         if ((pressed & (1u << FM1_BTN_REC)) != 0u) {
@@ -9125,20 +13412,46 @@ static void process_controls(void) {
             de_down = 0; g_dseq_edit_down = 0; g_dseq_erase = 0; g_dseq_wipe = 0u;
         }
     }
-    /* PLAY (off the sequencer screen): a tap toggles its voice (on release);
-     * holding it 0.6 s goes to the RHYTHM bank, and holding it again back to
-     * the bank it came from */
+    /* PLAY (off the sequencer screens): a tap toggles its voice (on release);
+     * holding it 0.6 s opens the drum sequencer (on the RHYTHM bank) - from
+     * any bank. (HOME there: RHYTHM's screen; HOME again: the synths) */
     static int play_down = 0, play_long = 0;
     static uint32_t play_t0 = 0u;
     int play_tap = 0;
     if (!in_seq && !in_dseq && (pressed & (1u << FM1_BTN_PLAY)) != 0u) { play_down = 1; play_long = 0; play_t0 = g_tick_ms; }
     if (play_down && !play_long && (g_tick_ms - play_t0) >= 600u) {
         play_long = 1;
-        switch_bank((g_bank == BANK_RHYTHM) ? g_snd_bank : BANK_RHYTHM);   /* back to the bank it came from */
-        if (!is_home_page(g_view)) g_view = VIEW_HOME;
+        if (g_bank != BANK_RHYTHM) switch_bank(BANK_RHYTHM);   /* (the synths stay under it, as ever) */
+        g_view = VIEW_DSEQ;
         g_need_full_clear = 1;
     }
     if ((released & (1u << FM1_BTN_PLAY)) != 0u) { play_tap = play_down && !play_long; play_down = 0; }
+    /* EDIT (off the sequencer screens): a tap toggles its voice (on release); held 0.6 s, bank A becomes the
+     * HAMMOND - and held again, the Lowrey again */
+    static int ed2_down = 0, ed2_long = 0;
+    static uint32_t ed2_t0 = 0u;
+    int edit_tap = 0;
+    if (!in_seq && !in_dseq && (pressed & (1u << FM1_BTN_EDIT)) != 0u) { ed2_down = 1; ed2_long = 0; ed2_t0 = g_tick_ms; }
+    if (ed2_down && !ed2_long && (g_tick_ms - ed2_t0) >= 600u) {
+        ed2_long = 1;
+        if (g_orgs) {                               /* ORGANS mode held again: out, onto the Lowrey */
+            if (g_hm) hm_exit();
+            g_orgs = 0;
+            if (g_bank != 0) switch_bank(0);
+        } else {                                    /* ORGANS mode, on the one last there (v383) */
+            int snd = g_bank == BANK_RHYTHM ? g_snd_bank : g_bank;
+            g_org_from = (snd == 0 && g_hm) ? 100 : snd;   /* (hold HOME there: back to it - the FARFISA stop too) */
+            if (g_bank != 0) switch_bank(0);
+            g_orgs = 1;
+            if (g_orgs_last == 2) { if (g_hm) hm_exit(); }
+            else if (g_hm) org_switch(g_orgs_last);
+            else { g_org = g_orgs_last; hm_enter(); }
+        }
+        g_view = VIEW_HOME;
+        g_need_full_clear = 1;
+    }
+    if ((released & (1u << FM1_BTN_EDIT)) != 0u) { edit_tap = ed2_down && !ed2_long; ed2_down = 0; }
+    if (in_seq || in_dseq) ed2_down = 0;
 
     for (uint32_t v = 0u; v < NUM_VOICES; v++) {
         uint32_t btn = VOICE_BTN_MAP[v];
@@ -9148,11 +13461,21 @@ static void process_controls(void) {
         }
         if (btn == FM1_BTN_ENV) { if (bk_tap[0]) voice_tap(v); continue; }
         if (btn == FM1_BTN_LFO) { if (bk_tap[1]) voice_tap(v); continue; }
-        if (btn == FM1_BTN_ARP) { if (bk_tap[2]) voice_tap(v); continue; }
+        if (btn == FM1_BTN_ARP) {
+            if (bk_tap[2] && g_view == VIEW_ARP) {     /* its window: on or off (as last set) */
+                if (g_arp_mode != ARP_OFF) { g_arp_last = g_arp_mode; g_arp_mode = ARP_OFF; }
+                else g_arp_mode = g_arp_last != ARP_OFF ? g_arp_last : ARP_UP;
+            } else if (bk_tap[2]) voice_tap(v);
+            continue;
+        }
         if (btn == FM1_BTN_PLAY) { if (play_tap) voice_tap(v); continue; }
-        if (btn == FM1_BTN_GLO) { if (glo_tap) voice_tap(v); continue; }
+        if (btn == FM1_BTN_GLO) {
+            if (glo_tap && (in_seq || in_dseq)) g_met_on = !g_met_on;   /* (the sequencer screens: the METRONOME) */
+            else if (glo_tap) voice_tap(v);
+            continue;
+        }
         if ((in_seq || in_dseq) && btn == FM1_BTN_REC) continue;
-        if ((in_seq || in_dseq) && btn == FM1_BTN_EDIT) continue;   /* (the sequencer screens: EDIT edits the pattern) */
+        if (btn == FM1_BTN_EDIT) { if (edit_tap) voice_tap(v); continue; }   /* (the sequencer screens: EDIT edits the pattern) */
         if ((pressed & (1u << btn)) != 0u) {
             voice_tap(v);
         }
@@ -9165,11 +13488,11 @@ static void process_controls(void) {
     int32_t d_k4  = fm1_enc_take(FM1_ENC_KNOB4);
     int32_t d_alg = fm1_enc_take(FM1_ENC_ALGORITHM);
     int32_t d_pre = fm1_enc_take(FM1_ENC_PRESETS);
-    /* SELECT: steps through the four banks - A (Lowrey), B, C (Broadcast),
-     * WAVES; on the sequencer screen it moves the step cursor */
+    /* SELECT: steps through the banks - A (Lowrey), B, C (Broadcast), SHAPES,
+     * SAMPLES, POCKET, OMNI, RHYTHM; on the sequencer screen it moves the step cursor */
     if (d_sel != 0 && g_view == VIEW_GLOBAL) {        /* GLOBAL: pick a line */
         int r = g_glob_row + ((d_sel > 0) ? 1 : -1);
-        int rows = (g_midi_multi ? 6 : 1) + 4 + 2 + 1;
+        int rows = (g_midi_multi ? 5 : 1) + 4 + 2 + 1 + 1;
         g_glob_row = r < 0 ? rows - 1 : (r >= rows ? 0 : r);
     } else if (d_sel != 0 && g_view == VIEW_DSEQ) {          /* the drum sequencer's step cursor */
         int c = g_dseq_cur + ((d_sel > 0) ? 1 : -1);    /* (now: which drum the white keys edit) */
@@ -9191,13 +13514,27 @@ static void process_controls(void) {
     } else if (d_sel != 0 && g_view != VIEW_SPLASH) {
         if (!is_home_page(g_view)) {
             g_view = VIEW_HOME;
+        } else if (g_orgs && g_bank == 0) {         /* ORGANS mode: HAMMOND, FARFISA, LOWREY (hold HOME or EDIT: out) */
+            int pos = g_hm ? g_org : 2, t = (pos + ((d_sel > 0) ? 1 : 2)) % 3;
+            if (t == 2) hm_exit();
+            else if (g_hm) org_switch(t);
+            else { g_org = t; hm_enter(); }
+            g_orgs_last = t;
+            g_view = VIEW_HOME;
+            g_need_full_clear = 1;
         } else {
-            static const int STOP_BANK[6] = { 0, 1, 2, 4, BANK_POCKET, BANK_OMNI };   /* A, B, C, WAVES, POCKET, OMNI */
-            int b = (g_bank == BANK_RHYTHM) ? g_snd_bank : g_bank;
-            int cur = (b == 4) ? 3 : (b == BANK_POCKET ? 4 : (b == BANK_OMNI ? 5 : b));
-            cur = (cur + ((d_sel > 0) ? 1 : 5)) % 6;
+            /* A, B, C, SHAPES, SAMPLES, POCKET, FARFISA (bank A's organ: -1), OMNI, RHYTHM (v383) */
+            static const int STOP_BANK[9] = { 0, 1, 2, BANK_SHAPES, BANK_NES, BANK_POCKET, -1, BANK_OMNI, BANK_RHYTHM };
+            int b = (g_bank == 0 && g_hm) ? -1 : g_bank;
+            int cur = 0;
+            for (int i = 0; i < 9; i++) if (STOP_BANK[i] == b) cur = i;
+            cur = (cur + ((d_sel > 0) ? 1 : 8)) % 9;
             {
-                if (STOP_BANK[cur] != g_bank) switch_bank(STOP_BANK[cur]);
+                int nb = STOP_BANK[cur];
+                if (nb < 0) {                       /* the FARFISA */
+                    if (g_bank != 0) switch_bank(0);
+                    if (g_hm) org_switch(1); else { g_org = 1; hm_enter(); }
+                } else if (nb != g_bank) switch_bank(nb);
                 g_view = VIEW_HOME;
                 g_need_full_clear = 1;
             }
@@ -9221,6 +13558,23 @@ static void process_controls(void) {
         }
         d_pre = 0;
     }
+    if (d_pre != 0 && g_bank == BANK_RHYTHM && g_view == VIEW_HOME) {   /* RHYTHM: PRESET opens its drum sequencer */
+        g_view = VIEW_DSEQ;
+        d_pre = 0;
+    }
+    if (d_pre != 0 && g_hm && g_org && g_bank == 0 && is_home_page(g_view)) {   /* FARFISA: PRESETS - LIGHT FAST, LIGHT SLOW,
+                                                                                   HEAVY FAST, HEAVY SLOW (v382) */
+        int t = g_ff_deep * 2 + (g_ff_fast ? 0 : 1) + (d_pre > 0 ? 1 : -1);
+        t = t < 0 ? 0 : (t > 3 ? 3 : t);
+        g_ff_deep = t >> 1; g_ff_fast = (t & 1) ? 0 : 1;
+        d_pre = 0;
+    }
+    if (d_pre != 0 && g_hm && g_bank == 0 && is_home_page(g_view)) {   /* HAMMOND: PRESETS - LESLIE OFF, SLOW, FAST */
+        g_hm_les += d_pre > 0 ? 1 : -1;
+        if (g_hm_les < 0) g_hm_les = 0;
+        if (g_hm_les > 2) g_hm_les = 2;
+        d_pre = 0;
+    }
     if (d_pre != 0) {
         float m = g_mel_level + (float)d_pre * 0.05f;
         g_mel_level = clamp01(m);
@@ -9232,11 +13586,17 @@ static void process_controls(void) {
         /* on the RHYTHM bank's screens ALGORITHM is the tempo (shared with the sequencers) */
         int b = g_seq_bpm + (int)d_alg;
         g_seq_bpm = b < 40 ? 40 : (b > 240 ? 240 : b);
+        g_bpm_knob_ms = g_tick_ms;                 /* (v383: shown for a moment there too) */
     } else if (d_alg != 0 && g_bank == BANK_OMNI && g_view == VIEW_HOME) {   /* OMNI: ALGORITHM picks the bank slot's bank */
         g_om_bsel = d_alg > 0 ? OM_BSEL_NEXT[g_om_bsel % OM_BSEL_N] : OM_BSEL_PREV[g_om_bsel % OM_BSEL_N];
         g_om_vsel_ms = g_tick_ms;
         g_prev_voice_on[0] = -1;                   /* (its card shows the new name) */
-    } else if (d_alg != 0 && is_home_page(g_view)) {   /* the other banks' home screens: the tempo (shared) */
+    } else if (d_alg != 0 && g_hm && g_org && g_bank == 0 && is_home_page(g_view)) {   /* FARFISA: ALGORITHM picks Combo Model F's
+                                                                                         presets (its name where the tempo shows) */
+        int i = g_ff_pre < 0 ? (d_alg > 0 ? 0 : FF_NPRE - 1) : (g_ff_pre + (d_alg > 0 ? 1 : FF_NPRE - 1)) % FF_NPRE;
+        ff_apply_pre(i);
+    } else if (d_alg != 0 && (is_home_page(g_view) || g_view == VIEW_ARP)) {   /* the other banks' home screens and the ARP's
+                                                                                   window: the tempo (shared) */
         int b = g_seq_bpm + (int)d_alg;
         g_seq_bpm = b < 40 ? 40 : (b > 240 ? 240 : b);
         g_bpm_knob_ms = g_tick_ms;                 /* (shown for a moment, between MELLO and TAPE) */
@@ -9248,8 +13608,8 @@ static void process_controls(void) {
 
     /* GLOBAL: K1 changes the line picked */
     if (g_view == VIEW_GLOBAL) {
-        static const int ROW_BANK[5] = { 0, 1, 2, 4, BANK_RHYTHM };   /* A, B, C, WAVES, RHYTHM */
-        int nin = g_midi_multi ? 6 : 1;                   /* the MIDI IN lines */
+        static const int ROW_BANK[4] = { 0, 1, 2, BANK_RHYTHM };   /* A, B, C, RHYTHM */
+        int nin = g_midi_multi ? 5 : 1;                   /* the MIDI IN lines */
         if (g_glob_row == nin + 5) {                      /* OMNI CH: K1 the chord's, K2 the strings', K3 the bass's */
             int32_t dk[3] = { d_k1, d_k2, d_k3 };
             for (int k = 0; k < 3; k++) if (dk[k]) {
@@ -9269,6 +13629,8 @@ static void process_controls(void) {
                 g_mo_om_keys = !g_mo_om_keys;
             } else if (g_glob_row == nin + 6) {          /* USB SPLIT */
                 g_usb_split = !g_usb_split;
+            } else if (g_glob_row == nin + 7) {          /* PLAY MODE: SEPARATE or TOGETHER */
+                g_play_together = !g_play_together;
             } else {                                      /* the MIDI OUT switches */
                 int *sw[4] = { &g_mo_keys, &g_mo_seq, &g_mo_drums, &g_mo_clock };
                 int i = g_glob_row - nin;
@@ -9308,14 +13670,43 @@ static void process_controls(void) {
         g_om_flt = clamp01(g_om_flt + (float)d_k4 * 0.04f);
         return;
     }
-    if (g_bank == BANK_POCKET && g_view == VIEW_HOME) {   /* POCKET: K1 reverb, K2 and K4 the mode's knobs, K3 volume */
+    if (g_bank == BANK_POCKET && g_view == VIEW_HOME) {   /* POCKET: K1 reverb, K2 delay, K3 volume, K4 filter */
         g_rev_mix = clamp01(g_rev_mix + (float)d_k1 * 0.04f);                       /* where REV is on the others */
-        g_pp_p1[g_pp_mode] = clamp01(g_pp_p1[g_pp_mode] + (float)d_k2 * 0.03f);   /* where DLY is */
+        g_dly_mix = clamp01(g_dly_mix + (float)d_k2 * 0.04f);                       /* where DLY is */
         g_pp_vol = clamp01(g_pp_vol + (float)d_k3 * 0.04f);                         /* where DEC is */
-        g_pp_p2[g_pp_mode] = clamp01(g_pp_p2[g_pp_mode] + (float)d_k4 * 0.03f);   /* where FLT is */
+        g_pk_flt = clamp01(g_pk_flt + (float)d_k4 * 0.04f);                         /* where FLT is */
+        return;
+    }
+    /* the ARP's window: K1 MODE, K2 RATE, K3 GATE, K4 OCTAVES (SWEEPER: its span; GLIDE: its time) */
+    if (g_view == VIEW_ARP) {
+        if (d_k1) {
+            int m = g_arp_mode + (d_k1 > 0 ? 1 : -1);
+            m = m < 0 ? 0 : (m >= ARP_MODES ? ARP_MODES - 1 : m);
+            if (m != g_arp_mode) { g_arp_mode = m; if (m != ARP_OFF) g_arp_last = m; g_arp_reset = 1; }
+        }
+        if (ARP_IS_GLIDE(g_arp_mode)) {                /* GLIDE (and POLYGLD): as POCKET's GLIDER - GLIDE and VIB */
+            if (d_k2) g_arp_glide = clamp01(g_arp_glide + (float)d_k2 * 0.04f);
+            if (d_k3) g_arp_vib = clamp01(g_arp_vib + (float)d_k3 * 0.04f);
+            return;
+        }
+        if (d_k2) { int r = g_arp_rate + (d_k2 > 0 ? 1 : -1); g_arp_rate = r < 0 ? 0 : (r >= ARP_RATES ? ARP_RATES - 1 : r); }
+        if (d_k3) { float gt = g_arp_gate + (float)d_k3 * 0.05f; g_arp_gate = gt < 0.1f ? 0.1f : (gt > 1.0f ? 1.0f : gt); }
+        if (d_k4) { int o = g_arp_oct + (d_k4 > 0 ? 1 : -1); g_arp_oct = o < 1 ? 1 : (o > 4 ? 4 : o); }
         return;
     }
     /* the FX pages (FMEL-1's), each its four knobs, left to right as on the screen */
+    if (g_view == VIEW_FX_CRUSH) {                /* CRUSH: K1 BITS, K2 RATE (in steps) */
+        if (d_k1) { int b = g_cr_b + (d_k1 > 0 ? 1 : -1); g_cr_b = b < 0 ? 0 : (b > 8 ? 8 : b); }   /* (a step a click) */
+        if (d_k2) { int r = g_cr_r + (d_k2 > 0 ? 1 : -1); g_cr_r = r < 0 ? 0 : (r > 8 ? 8 : r); }
+        if (crush_is_on()) { g_cr_bl = g_cr_b; g_cr_rl = g_cr_r; }
+        return;
+    }
+    if (g_view == VIEW_FX_VIB) {                  /* VIBRATO: K1 DEPTH, K2 RATE */
+        g_vib = clamp01(g_vib + (float)d_k1 * 0.02f);
+        if (g_vib > 0.004f) g_vib_last = g_vib;
+        g_vib_rate = clamp01(g_vib_rate + (float)d_k2 * 0.02f);
+        return;
+    }
     if (g_view == VIEW_FX_WARM) {                 /* WARMTH: K1 AMOUNT (the others: nothing) */
         g_warm = clamp01(g_warm + (float)d_k1 * 0.02f);
         if (g_warm > 0.004f) g_warm_last = g_warm;
@@ -9347,6 +13738,11 @@ static void process_controls(void) {
     } else {
         if (g_view == VIEW_FX_DELAY) {
             g_dly_feedback = clamp01(g_dly_feedback + (float)d_k3 * 0.04f);
+        } else if (g_bank == BANK_SHAPES && g_view == VIEW_HOME) {   /* SHAPES: K3 the play mode */
+            if (d_k3) {
+                int m = g_sh_mode + (d_k3 > 0 ? 1 : -1);
+                g_sh_mode = m < 0 ? 0 : (m >= SH_MODES ? SH_MODES - 1 : m);
+            }
         } else {
             g_decay = clamp01(g_decay + (float)d_k3 * 0.04f);
         }
@@ -9369,6 +13765,10 @@ static void process_controls(void) {
         g_dly_time = clamp01(g_dly_time + s2);
     } else {
         g_rev_mix = clamp01(g_rev_mix + s1);
+        if (g_hm && g_bank == 0 && is_home_page(g_view)) {   /* HAMMOND: K2 is WARMTH - drive the organ (the delay stays as it was) */
+            g_warm = clamp01(g_warm + (float)d_k2 * 0.02f);
+            if (g_warm > 0.004f) g_warm_last = g_warm;
+        } else
         g_dly_mix = clamp01(g_dly_mix + s2);
     }
 
@@ -9377,13 +13777,15 @@ static void process_controls(void) {
 static void sync_keyboard_notes(void) {
     static int key_sent[FM1_NOTE_KEYS];         /* MIDI OUT: channel * 256 + note sent for each key (0: none) */
     static int key_rec[FM1_NOTE_KEYS];          /* the note each key went into the sequencer as */
+    static int key_arp[FM1_NOTE_KEYS];          /* the note each key gave the ARP (0: it played as itself) */
     uint32_t cur = fm1_in.notes;
     for (int n = 0; n < (int)FM1_NOTE_KEYS; n++) {
         uint32_t bit = (1u << (uint32_t)n);
         int was_down = (g_prev_notes_mask & bit) != 0u;
         int is_down = (cur & bit) != 0u;
         if (is_down && !was_down) {
-            note_on(n, 0);
+            key_arp[n] = arp_on() ? 53 + n + 12 * g_octave_shift : 0;   /* (the ARP on: the key goes to it) */
+            if (key_arp[n]) arp_key(key_arp[n], 1); else note_on(n, 0);
             /* (OMNI: as a MIDI keyboard plays it - its chord keys an octave down, F2..E3, the strum
              * plate and the type keys where they are - so a step plays back as it was played) */
             key_rec[n] = g_bank == BANK_OMNI ? (n < 12 ? 41 + n : 53 + n) : 53 + n + 12 * g_octave_shift;
@@ -9399,7 +13801,13 @@ static void sync_keyboard_notes(void) {
                 }
             }
         } else if (!is_down && was_down) {
-            note_off(n, 0);
+            if (key_arp[n]) {
+                arp_key(key_arp[n], 0);
+                /* (POCKET, the ARP off since this key went to it: HOLD let go may have handed the key to POCKET's own
+                 * notes - let it go there too, or it sounds on) */
+                if (g_bank == BANK_POCKET && !arp_on()) pp_note_off(key_arp[n]);
+                key_arp[n] = 0;
+            } else note_off(n, 0);
             seq_rec_off(key_rec[n]);
             if (key_sent[n]) { mo_off(key_sent[n] >> 8, key_sent[n] & 0xFF); key_sent[n] = 0; }
         }
@@ -9474,7 +13882,7 @@ static inline __attribute__((always_inline)) void note_mel_env(NoteVoice *nv, ui
     /* The Mellotron flute, at full rate (its tape is only 11 kHz: halving
      * its rate again would add faint false high tones) */
     if (layers & LAYER_MEL) {
-        nv->mf_frac += nv->mf_rate;
+        nv->mf_frac += nv->mf_rate * pb_of(nv->bank);   /* (PITCH BEND too) */
         while (nv->mf_frac >= 1.0f) {
             nv->mf_s[0] = nv->mf_s[1];
             nv->mf_s[1] = nv->mf_s[2];
@@ -9494,16 +13902,23 @@ static inline __attribute__((always_inline)) void note_mel_env(NoteVoice *nv, ui
     }
 
     /* Envelope (once per note, shared by all layers) */
+    if (nv->atk_sq && nv->om_soft) nv->atk_sq = 0;  /* (OMNI's chord: its own soft start) */
+    if (nv->atk_sq && nv->stage != 0) {               /* (out of a curved swell, however it ended: the level heard, kept) */
+        if (nv->env < 1.0f) nv->env *= nv->env;
+        nv->atk_sq = 0;
+    }
     if (nv->stage == 0) {
         if (nv->om_soft) {                     /* OMNI's chord: in over 4 ms, to the level it holds at (no hit
                                                   of the full level first, decaying under the held chord) */
             nv->env += 0.68f / (0.004f * (float)FM1_AUDIO_RATE);
             if (nv->env >= 0.68f) { nv->env = 0.68f; nv->stage = 1; }
         } else {
-        nv->env += atk_step;
+        nv->env += (nv->soft_step > 0.0f && nv->soft_step < atk_step) ? nv->soft_step : atk_step;
         if (nv->env >= 1.0f) {
             nv->env = 1.0f;
             nv->stage = 1;
+        } else if (g_atk_slow && !nv->active && !nv->sustained) {   /* (let go mid-swell: the release from where it is) */
+            nv->stage = 2;
         }
         }
     } else if (nv->stage == 1) {
@@ -9517,8 +13932,9 @@ static inline __attribute__((always_inline)) void note_mel_env(NoteVoice *nv, ui
         if (nv->env < 0.03f) nv->env = 0.0f;
     }
 
-    *acc_l += (l * nv->env) * g_note_out;
-    *acc_r += (r * nv->env) * g_note_out;
+    const float eg = nv->atk_sq ? nv->env * nv->env : nv->env;   /* (the swell: curved) */
+    *acc_l += (l * eg) * g_note_out;
+    *acc_r += (r * eg) * g_note_out;
 }
 
 /* Pitches of the notes being held right now (AOL only uses these) */
@@ -9534,7 +13950,7 @@ static int g_held_n = 0;
 #define CP_LEVEL 0.53f     /* PIANO's loudness */
 #endif
 #ifndef MB_LEVEL
-#define MB_LEVEL 0.63f     /* M.BOX's loudness, matched to the old music box */
+#define MB_LEVEL 0.589f    /* M.BOX's loudness, matched to the one it replaced */
 #endif
 typedef struct {
     RotOsc om;        /* fundamental (harmonics come from it) */
@@ -9556,14 +13972,15 @@ typedef struct {
     int aol_crush;                  /* AOL: crunch (hold every N samples; 1 = off) */
 
     RotOsc oh;        /* HIGH: its tone */
-    float mb_tine;    /* music box: tine overtone on/off (below Nyquist) */
     float d1, d2, d3; /* struck envelopes' per-sample decay */
     float wl[10], wr[10]; /* all harmonic voices combined, per channel */
     int nh;               /* how many harmonics are needed */
     float st1, st2;       /* struck envelopes for this block */
     float trem;           /* celesta tremolo for this block */
     float cp_inc, cp_dt, cp_g, cp_k, cp_d, cp_a, cp_da;   /* PIANO: pitch step, its BLEP width, filter, level ramp */
-    float mb_a, mb_da, mb_b, mb_db, mb_h3;   /* M.BOX (PS-20 vibraphone): its two triangles' levels, ramped */
+    float mb_a, mb_da, mb_b, mb_db; int mb_ton;   /* M.BOX: the tine's level and its overtone's, ramped; the overtone
+                                                   heard (under 9 kHz) */
+    RotOsc mt;                               /* M.BOX: the tine's overtone */
 } BankBBlock;
 
 /* LOWREY flute harmonic levels (dB below the fundamental), read off the
@@ -9685,20 +14102,15 @@ static inline __attribute__((always_inline)) void render_bank_b(NoteVoice *nv, u
         l += x * g_pan_l[3]; r += x * g_pan_r[3];
     }
     if (layers & LAYER_BIT(VB_MBOX)) {
-        /* music box: the 2nd harmonic of the shared series is its fundamental
-         * (an octave up, in the weights); here the wooden-box twin, the tine's
-         * own overtone (6.27x) and the pin's soft pluck */
-        /* (now the PS-20 Vibraphone, after the Vital patch: a triangle on the
-         * note and one two octaves up, each built from sines: sin - sin3/9 + sin5/25) */
+        /* music box: the tine (two, a hair apart: the comb's teeth never quite agree) and its bright overtone */
         rot_step(&bb->oi[0]);
         rot_step(&bb->oi[1]);
-        float s0 = bb->oi[0].s, q0 = s0 * s0;
-        float t0 = s0 - s0 * (3.0f - 4.0f * q0) * (1.0f / 9.0f) + s0 * (5.0f - 20.0f * q0 + 16.0f * q0 * q0) * (1.0f / 25.0f);
-        float s1 = bb->oi[1].s;
-        float t1 = s1 - bb->mb_h3 * s1 * (3.0f - 4.0f * s1 * s1) * (1.0f / 9.0f);
-        nv->strike2 += 0.02f * (1.0f - nv->strike2);         /* a ~1 ms onset, no click */
-        x = nv->strike2 * (bb->mb_a * t0 + bb->mb_b * t1);
-        bb->mb_a += bb->mb_da; bb->mb_b += bb->mb_db;
+        float s0 = bb->oi[0].s, q0 = s0 * s0;             /* (a touch of 2nd and 3rd: the box's warmth) */
+        float y = bb->mb_a * (0.6f * (s0 + 0.16f * (2.0f * q0 - 1.0f) + 0.06f * s0 * (4.0f * q0 - 3.0f)) + 0.5f * bb->oi[1].s);
+        if (bb->mb_ton) { rot_step(&bb->mt); y += bb->mb_b * bb->mt.s; bb->mb_b += bb->mb_db; }
+        bb->mb_a += bb->mb_da;
+        nv->strike2 += 0.06f * (1.0f - nv->strike2);         /* (the pin's pluck: in under half a ms, no click) */
+        x = nv->strike2 * y;
         l += x * g_pan_l[4]; r += x * g_pan_r[4];
     }
     if (layers & LAYER_BIT(VB_PHONE)) {
@@ -9963,19 +14375,13 @@ static void bank_b_prepare(NoteVoice *nv, uint32_t layers, float base_inc, float
         nv->phase_sub += base_inc * 1.0035f * (float)n;
         nv->phase_sub -= floorf(nv->phase_sub);
     }
-    /* M.BOX (the PS-20 vibraphone): the note and two octaves up; WARM: its sub-octave */
-    {
-        static const float RATIO[3] = { 1.0f, 4.0f, 0.5f };
-        for (int k = 0; k < 3; k++) {
-            int used = (k < 2) ? ((layers & LAYER_BIT(VB_MBOX)) != 0u) : ((layers & LAYER_BIT(VB_WARM)) != 0u);
-            if (!used) continue;
-            float ik = base_inc * RATIO[k];
-            if (k == 1) bb->mb_tine = (ik < 0.45f) ? 1.0f : 0.0f;
-            if (ik >= 0.45f) ik = 0.45f;
-            rot_init(&bb->oi[k], nv->bph[k], ik);
-            nv->bph[k] += ik * (float)n;
-            nv->bph[k] -= floorf(nv->bph[k]);
-        }
+    /* WARM: its sub-octave */
+    if (layers & LAYER_BIT(VB_WARM)) {
+        float ik = base_inc * 0.5f;
+        if (ik >= 0.45f) ik = 0.45f;
+        rot_init(&bb->oi[2], nv->bph[2], ik);
+        nv->bph[2] += ik * (float)n;
+        nv->bph[2] -= floorf(nv->bph[2]);
     }
     /* music box ring: longer on low notes (~2 s), shorter on high (~0.6 s);
      * its tine overtone fades in ~0.12 s */
@@ -10002,30 +14408,36 @@ static void bank_b_prepare(NoteVoice *nv, uint32_t layers, float base_inc, float
         bb->cp_a = CP_LEVEL * a0 * w0;
         bb->cp_da = (CP_LEVEL * a1 * w1 - bb->cp_a) / (float)(n > 0 ? n : 1);
     }
-    /* M.BOX, after the Vital patch "PS-20 Vibraphone": both triangles fade
-     * to nothing in about 1.4 s (nearly straight down), the upper one through
-     * a ~2 kHz low-pass that follows the keys a little, and a 3.7 Hz motor
-     * tremolo (a triangle LFO from each strike) lifts both levels */
+    /* M.BOX: a music box - its comb's tine an octave up, twice (9 cents apart), with the tine's own bright overtone
+     * (5.93x, gone in a few tens of ms: the "ting"), the whole ringing down as a struck tine does (longer low, shorter
+     * high: 1.7 s at middle C, 1 s two octaves up), on a gently wavering spring (0.25%, 0.7 Hz) */
     if (layers & LAYER_BIT(VB_MBOX)) {
-        float f = base_inc * (float)FM1_AUDIO_RATE;
-        float bs = (float)n / (float)FM1_AUDIO_RATE;
-        float e0 = nv->strike, e1 = e0 - bs / 1.36f;
-        if (e1 < 0.0f) e1 = 0.0f;
+        const int ni = (int)(nv - g_pool);
+        const float bs = (float)n / (float)FM1_AUDIO_RATE, t = nv->age;
+        const float F = 2.0f * base_inc * (float)FM1_AUDIO_RATE;            /* (what it sounds: an octave up) */
+        float sp = 1.0f + 0.0025f * fast_sin(0.7f * t + (float)nv->note_idx * 0.159155f);
+        float i0 = 2.0f * base_inc * sp, i1 = i0 * 1.005212f;
+        if (i0 > 0.45f) i0 = 0.45f;
+        if (i1 > 0.45f) i1 = 0.45f;
+        if (t < 0.0001f) g_mb_tph[ni] = 0.0f;
+        rot_init(&bb->oi[0], nv->bph[0], i0); nv->bph[0] += i0 * (float)n; nv->bph[0] -= floorf(nv->bph[0]);
+        rot_init(&bb->oi[1], nv->bph[1], i1); nv->bph[1] += i1 * (float)n; nv->bph[1] -= floorf(nv->bph[1]);
+        float it = i0 * 5.93f;
+        bb->mb_ton = it < 0.204f;                                            /* (the overtone: under 9 kHz) */
+        if (bb->mb_ton) {
+            rot_init(&bb->mt, g_mb_tph[ni], it);
+            g_mb_tph[ni] += it * (float)n; g_mb_tph[ni] -= floorf(g_mb_tph[ni]);
+        }
+        float tau = 1.3f * powf(1046.5f / (F > 60.0f ? F : 60.0f), 0.35f);
+        if (tau < 0.45f) tau = 0.45f;
+        if (tau > 2.4f) tau = 2.4f;
+        float e0 = nv->strike, e1 = e0 * expf(-bs / tau);
+        if (e1 < 0.0002f) e1 = 0.0f;
         nv->strike = e1;
-        float pa = nv->age * 3.73f, pb = (nv->age + bs) * 3.73f;
-        pa -= floorf(pa); pb -= floorf(pb);
-        float la = fabsf(2.0f * pa - 1.0f), lb = fabsf(2.0f * pb - 1.0f);   /* 1 .. 0 .. 1 */
-        float fc = 2150.0f * powf(f / 261.6f, 0.179f);
-        float r4 = 4.0f * f / fc, r12 = 12.0f * f / fc;
-        float g4 = 1.0f / sqrtf(1.0f + r4 * r4 * r4 * r4);
-        float g12 = (12.0f * f < 20000.0f) ? 1.0f / sqrtf(1.0f + r12 * r12 * r12 * r12) : 0.0f;
-        bb->mb_h3 = g4 > 0.0f ? g12 / g4 : 0.0f;
-        const float K = MB_LEVEL;
-        float a0 = K * e0 * (0.422f + 0.284f * la), a1 = K * e1 * (0.422f + 0.284f * lb);
-        float b0 = K * e0 * (0.414f + 0.094f * la) * g4, b1 = K * e1 * (0.414f + 0.094f * lb) * g4;
+        float te0 = expf(-t * 22.0f), te1 = expf(-(t + bs) * 22.0f);          /* (the "ting": ~45 ms) */
         float inv = 1.0f / (float)(n > 0 ? n : 1);
-        bb->mb_a = a0; bb->mb_da = (a1 - a0) * inv;
-        bb->mb_b = b0; bb->mb_db = (b1 - b0) * inv;
+        bb->mb_a = MB_LEVEL * e0; bb->mb_da = MB_LEVEL * (e1 - e0) * inv;
+        bb->mb_b = MB_LEVEL * 0.22f * e0 * te0; bb->mb_db = MB_LEVEL * 0.22f * (e1 * te1 - e0 * te0) * inv;
     }
 
     /* combine every harmonic voice into one weight per harmonic and channel */
@@ -10040,10 +14452,6 @@ static void bank_b_prepare(NoteVoice *nv, uint32_t layers, float base_inc, float
     if (layers & LAYER_BIT(VB_WARM)) {
         ADDH(0, 0.50f, VB_WARM);                                /* the sine */
         ADDH(1, 0.031f, VB_WARM);                               /* a whisper of 2nd harmonic (-24 dB) */
-    }
-    if (layers & LAYER_BIT(VB_MBOX)) {
-        ADDH(1, 0.0f, VB_MBOX);                                 /* its note (an octave up) is mixed in its own
-                                                                    section, so it can swell in softly */
     }
     #undef ADDH
 }
@@ -10076,22 +14484,47 @@ static inline __attribute__((always_inline)) void render_note(NoteVoice *nv, uin
         float s1 = om->s, c1 = om->c;
         float s2 = 2.0f * s1 * c1;
 
-        if (layers & LAYER_BIT(VOICE_FLUTE)) {
-            x = 0.45f * s1 + 0.10f * s2;
+        if (layers & LAYER_BIT(VOICE_FLUTE)) {        /* the Teenie Genie's FLUTE (its table: measured from the organ) */
+            if (layers & LAYER_BIT(VOICE_VIBES)) {    /* with VIBES: one tone source, as on the organ - FLUTE rides VIBES'
+                                                         oscillator (and its vibrato), in step, so the two add, never cancel */
+                if (nv->vh_g == 0.0f) {                     /* (VIBES just turned on: it starts where FLUTE is - nothing jumps) */
+                    float pf = p + nv->fl_dph; if (pf >= 1.0f) pf -= 1.0f;
+                    nv->phase_vh = pf - FV_OFS; if (nv->phase_vh < 0.0f) nv->phase_vh += 1.0f;
+                } else { nv->phase_vh += inc * g_vh_mul; if (nv->phase_vh >= 1.0f) nv->phase_vh -= 1.0f; }
+                float pv = nv->phase_vh + FV_OFS;            /* (1/8 of a cycle behind VIBES: they never cancel, add to
+                                                                +2.9 dB, not +3.7 crest on crest - and a bit mellower) */
+                if (pv >= 1.0f) pv -= 1.0f;
+                if (inc < 0.05f) {
+                    float fi = pv * (float)FL_TBL_N;
+                    int i = (int)fi;
+                    x = g_fl_tbl[i] + (g_fl_tbl[i + 1] - g_fl_tbl[i]) * (fi - (float)i);
+                } else x = 0.461f * fast_sin(pv);
+                nv->fl_dph = pv - p; if (nv->fl_dph < 0.0f) nv->fl_dph += 1.0f;
+            } else {
+                float pf = p;                               /* (FLUTE alone: where it was, if VIBES was on before) */
+                if (layers & LAYER_FLD) { pf += nv->fl_dph; if (pf >= 1.0f) pf -= 1.0f; }
+                if (inc < 0.05f) {
+                    float fi = pf * (float)FL_TBL_N;
+                    int i = (int)fi;
+                    x = g_fl_tbl[i] + (g_fl_tbl[i + 1] - g_fl_tbl[i]) * (fi - (float)i);
+                } else x = (layers & LAYER_FLD) ? 0.461f * fast_sin(pf) : 0.461f * s1;
+            }                  /* (up past C7: its overtones would pass 17 kHz - the note alone) */
             l += x * g_pan_l[VOICE_FLUTE]; r += x * g_pan_r[VOICE_FLUTE];
         }
-        if (layers & (LAYER_BIT(VOICE_HARPSI) | LAYER_BIT(VOICE_REED))) {
+        if (layers & LAYER_BIT(VOICE_HARPSI)) {
             float s3 = s1 * (3.0f - 4.0f * s1 * s1);
-            if (layers & LAYER_BIT(VOICE_HARPSI)) {
+            {
                 float saw = (2.0f * p - 1.0f) - poly_blep(p, inc);
                 x = (0.38f * saw + 0.34f * s2 + 0.19f * s3) * (0.40f + 0.60f * nv->pluck_state);   /* (about 5.5 dB up: still the gentle one) */
                 l += x * g_pan_l[VOICE_HARPSI]; r += x * g_pan_r[VOICE_HARPSI];
             }
-            if (layers & LAYER_BIT(VOICE_REED)) {
-                float sq = (p < 0.5f) ? 0.48f : -0.48f;
-                x = 0.19f * sq + 0.10f * s3;               /* (about 6 dB down, to sit with the rest) */
-                l += x * g_pan_l[VOICE_REED]; r += x * g_pan_r[VOICE_REED];
-            }
+        }
+        if (layers & LAYER_BIT(VOICE_REED)) {          /* the organ's REED (its table: init_rd_tbl) */
+            const float *tb = nv->rd_tb;
+            float fi = p * (float)FL_TBL_N;
+            int i = (int)fi;
+            x = RD_LEVEL * (tb[i] + (tb[i + 1] - tb[i]) * (fi - (float)i));
+            l += x * g_pan_l[VOICE_REED]; r += x * g_pan_r[VOICE_REED];
         }
         if (layers & LAYER_BIT(VOICE_HORN)) {
             float tri = 2.0f * fabsf(2.0f * p - 1.0f) - 1.0f;
@@ -10120,10 +14553,22 @@ static inline __attribute__((always_inline)) void render_note(NoteVoice *nv, uin
             x = (0.267f * s1 + 0.178f * s2 + 0.089f * s4) * (0.92f + 0.08f * lfo_val);   /* 1 dB down */
             l += x * g_pan_l[VOICE_VOX]; r += x * g_pan_r[VOICE_VOX];
         }
-        if (layers & LAYER_BIT(VOICE_VIBES)) {
-            x = (0.48f * s1 + 0.10f * s2 + 0.06f * s4) * (0.88f + 0.12f * lfo_val);
-            l += x * g_pan_l[VOICE_VIBES]; r += x * g_pan_r[VOICE_VIBES];
+    }
+
+    if (layers & LAYER_BIT(VOICE_VIBES)) {   /* VIBES - the Teenie Genie's VIBRAHARP, measured from the user's recordings:
+         * a pure, steady tone (H2 -24 dB, H3 -30, H4 -42 at middle C; a stronger octave going up) and a vibrato of
+         * 6.7 Hz, +/-24 cents - no tremolo. Turned on or off under a sounding note, it fades in or out over 6 ms. */
+        if (!(layers & LAYER_BIT(VOICE_FLUTE))) { nv->phase_vh += inc * g_vh_mul; if (nv->phase_vh >= 1.0f) nv->phase_vh -= 1.0f; }
+        float fi = nv->phase_vh * (float)FL_TBL_N; int i = (int)fi;
+        const float *tb = nv->vh_tb;
+        x = VH_LEVEL * (tb[i] + (tb[i + 1] - tb[i]) * (fi - (float)i));
+        if (!(layers & LAYER_VHF)) {
+        } else if (nv->vh_fo) {
+            x *= nv->vh_g; nv->vh_g -= 1.0f / (0.006f * (float)FM1_AUDIO_RATE); if (nv->vh_g < 0.0f) nv->vh_g = 0.0f;
+        } else if (nv->vh_g < 1.0f) {
+            x *= nv->vh_g; nv->vh_g += 1.0f / (0.006f * (float)FM1_AUDIO_RATE); if (nv->vh_g > 1.0f) nv->vh_g = 1.0f;
         }
+        l += x * g_pan_l[VOICE_VIBES]; r += x * g_pan_r[VOICE_VIBES];
     }
 
     /* BASS: a sub-octave and its octave */
@@ -10504,205 +14949,485 @@ static inline __attribute__((always_inline)) void render_bank_c(NoteVoice *nv, u
     *pr += r;
 }
 
-/* ================= Bank E: the wavetable synth ================= */
-enum { CE_0 = 8,
-       CE_PH = CE_0,                        /* + v: each voice's phase */
-       CE_LFO = CE_0 + 8,                   /* + v: each voice's LFO */
-       CE_L3 = CE_0 + 16,                  /* LUSH's third saw */
-       CE_PK2 = CE_0 + 17,                 /* PLUCK's second filter pole (its first: CE_LFO + PLUCK) */
-       CE_F5R = CE_0 + 18,                 /* 5TH+OCT in OMNI: its fade-in (0 to 1) */
-       CE_END };
-typedef char ce_fits[(CE_END <= 64) ? 1 : -1];
 
-#define WTE_LEVEL 0.57f
-#define GAIN_PWM   0.56f
-#define GAIN_RING  0.53f
-#define GAIN_BELL  0.57f
-#define GAIN_PLUCK 1.15f
-static const float VE_GAIN[NUM_VOICES] = { GAIN_PWM, 0.35f, GAIN_RING, GAIN_BELL,
-    0.9f * 0.56f, 0.94f * 0.6f, GAIN_PLUCK, 0.535f * 0.75f };   /* (each about as loud as LUSH, measured) */
+/* NES: one instrument of "The NES Soundfont" (The Eighth Bit, 2009), measured from FluidSynth's
+ * playing of it and made again in code - not its recordings: for each, a frame at a time (60 a second for the hard-edged
+ * pulses: where each edge falls and the level after it; 30 a second for the rest: one cycle, 64 points), from the
+ * note's start, and for the held ones the stretch that repeats. Its low recordings (to B4) and its high ones (C5 up).
+ * Data only below: do not edit. (scratchpad/sf/gen_c.py) */
+typedef struct { uint32_t off; uint16_t n, ls, le; uint8_t kr, hard; float scale; } NesZone;   /* (le 0: it ends) */
+#define NES_ZROWS 5                 /* the cards up to DUTY (only DUTY uses its row) */
+static const NesZone NES_Z[NES_ZROWS][2] = {
+    { {0u, 62u, 42u, 62u, 30u, 0u, 0.00321628f}, {0u, 62u, 42u, 62u, 30u, 0u, 0.00321628f} },   /* its own (not these) */
+    { {0u, 62u, 42u, 62u, 30u, 0u, 0.00321628f}, {0u, 62u, 42u, 62u, 30u, 0u, 0.00321628f} },   /* its own (not these) */
+    { {0u, 62u, 42u, 62u, 30u, 0u, 0.00321628f}, {0u, 62u, 42u, 62u, 30u, 0u, 0.00321628f} },   /* its own (not these) */
+    { {0u, 62u, 42u, 62u, 30u, 0u, 0.00321628f}, {0u, 62u, 42u, 62u, 30u, 0u, 0.00321628f} },   /* its own (not these) */
+    { {0u, 62u, 42u, 62u, 30u, 0u, 0.00321628f}, {0u, 62u, 42u, 62u, 30u, 0u, 0.00321628f} },   /* DUTY */
+};
+static const float NES_HIG[NES_ZROWS] = { 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0132f };   /* (its level from C5 up, where it has no high recording of its own) */
+#define NES_DLEN 4030u
+static const uint8_t NES_D[NES_DLEN] = {
+    7,43,18,29,17,24,14,21,9,19,3,26,176,162,172,168,174,172,176,175,179,178,181,181,184,184,187,187,190,189,192,191,195,194,198,196,201,197,204,198,
+    208,197,216,182,88,120,104,119,111,122,115,116,107,106,98,97,90,88,82,80,75,72,68,63,65,4,60,55,56,50,53,46,50,40,49,31,61,154,138,154,
+    147,158,155,162,161,167,167,173,172,178,177,183,182,187,187,192,191,197,196,201,200,206,203,210,206,216,207,225,195,102,118,102,109,98,101,94,95,88,89,83,
+    84,78,79,73,74,69,69,64,65,59,5,65,60,61,55,57,50,54,45,52,36,64,140,130,143,139,148,146,154,153,159,159,165,165,170,171,176,176,181,181,
+    186,186,191,191,196,195,201,199,206,202,211,204,220,193,117,126,113,117,108,110,103,103,97,97,91,91,86,85,80,80,75,75,70,70,65,2,97,73,83,72,
+    77,68,73,64,70,57,76,189,189,194,194,197,198,201,202,205,206,208,210,212,213,215,216,219,220,222,223,225,226,228,229,231,231,233,234,236,236,239,239,241,
+    241,243,243,246,245,248,247,250,248,252,250,255,250,4,241,126,124,120,116,117,2,101,96,95,90,89,84,84,78,79,70,82,195,199,202,202,204,204,207,207,
+    209,210,212,212,214,215,217,217,219,220,221,222,223,224,225,226,227,228,229,230,231,232,233,234,235,235,236,237,238,238,240,240,241,241,243,242,245,242,248,235,
+    119,114,109,108,102,2,100,97,94,91,88,85,82,79,77,72,78,191,201,201,202,204,205,206,208,209,210,211,213,214,215,216,218,219,220,221,222,223,224,225,
+    226,227,228,229,230,231,232,233,234,235,235,236,237,238,239,239,240,241,241,242,243,244,243,247,238,123,112,110,106,103,1,252,253,248,122,106,107,101,100,95,
+    93,93,218,230,227,230,229,231,231,232,232,233,233,234,235,235,236,236,237,237,238,238,239,240,240,241,241,242,242,242,243,243,244,244,245,245,245,246,246,247,
+    247,247,248,248,248,249,249,249,250,250,250,251,251,251,251,1,253,251,252,124,104,109,100,101,94,95,89,216,232,226,230,229,231,230,232,232,233,233,234,234,
+    235,236,236,237,238,238,239,239,240,240,241,241,242,242,243,243,243,244,244,245,245,245,246,246,247,247,248,248,248,248,249,249,250,250,250,250,251,250,252,251,
+    1,91,98,88,91,83,85,77,79,70,75,64,192,213,205,211,209,213,212,214,214,216,216,218,218,220,220,221,222,223,224,225,225,227,227,228,228,230,230,231,
+    231,233,233,234,234,236,235,237,237,238,238,240,239,241,239,243,240,245,239,247,118,94,100,92,92,1,89,91,83,85,78,80,72,76,66,73,57,187,211,202,
+    210,206,211,209,213,212,215,215,217,217,219,219,221,221,223,224,226,226,227,228,229,229,231,231,233,233,235,234,236,236,238,237,239,239,241,240,243,241,244,242,
+    246,242,248,241,254,123,95,105,93,97,1,88,92,83,86,77,81,71,77,64,75,52,186,212,201,210,206,211,209,213,212,215,214,217,217,220,219,222,221,224,
+    224,226,226,228,228,229,229,231,231,233,233,235,234,236,236,238,237,240,239,241,240,243,241,244,242,246,242,249,239,2,125,94,106,93,98,3,51,53,47,50,
+    43,47,38,45,32,47,16,129,167,151,166,160,170,166,174,172,179,177,183,182,188,186,192,191,197,195,201,199,205,203,209,206,213,209,218,211,224,209,240,127,
+    89,105,90,96,86,90,82,84,77,79,73,74,68,70,64,65,60,61,55,57,2,46,49,43,46,39,44,34,42,28,45,9,139,175,159,174,167,177,173,181,
+    178,185,183,190,188,194,192,198,196,202,200,206,204,210,207,213,210,217,212,222,214,228,210,247,117,81,97,82,89,78,83,75,78,71,73,66,68,62,64,58,
+    60,54,56,50,52,0,75,67,63,65,58,63,53,61,47,64,27,180,211,197,209,203,211,207,214,211,216,215,219,218,222,221,224,224,227,226,229,229,232,232,
+    234,234,237,236,239,238,241,240,243,242,245,244,247,246,249,247,251,249,253,249,255,249,3,245,21,127,90,109,88,104,0,78,85,74,80,68,76,63,73,55,
+    75,30,188,219,204,216,209,216,212,218,215,219,218,221,220,223,222,225,224,227,226,229,228,230,230,232,231,234,233,235,235,237,236,239,237,240,239,242,240,243,
+    241,245,241,246,242,249,241,253,235,19,118,82,99,82,91,0,78,86,73,80,68,76,62,73,54,77,25,188,219,204,216,209,216,212,218,215,219,218,221,220,
+    223,222,225,224,227,226,229,228,230,230,232,231,234,233,235,235,237,236,239,237,240,239,242,240,243,241,245,241,247,241,249,240,254,233,24,119,82,100,82,92,
+    0,3,239,32,125,84,107,82,101,74,103,40,211,239,225,235,229,235,231,235,233,236,234,237,236,238,237,239,238,240,239,241,240,242,241,242,242,243,243,244,
+    244,245,245,246,245,247,246,247,247,248,247,249,248,250,248,250,249,251,249,252,249,253,249,255,247,0,4,238,37,125,84,107,82,101,73,104,36,212,239,225,
+    235,229,235,231,235,233,236,234,237,236,238,237,239,238,240,239,241,240,242,241,242,242,243,243,244,244,245,245,246,245,247,246,247,247,248,247,249,248,250,248,
+    250,249,251,249,252,249,253,249,255,247,1,60,26,63,106,80,95,75,91,65,96,18,191,223,206,219,211,219,214,220,216,221,218,222,220,224,222,225,223,227,
+    225,228,226,229,228,231,229,232,231,234,232,235,233,236,234,237,235,239,236,240,236,242,237,243,236,246,235,252,224,38,125,84,106,82,101,0,77,86,72,81,
+    67,77,61,74,51,81,4,190,219,204,216,209,217,212,218,215,220,218,222,220,223,222,225,224,227,226,229,228,231,230,232,231,234,233,236,235,237,236,239,237,
+    240,238,242,240,244,240,245,241,247,241,250,239,0,229,44,117,81,100,81,92,1,84,93,79,88,73,83,66,81,56,89,255,185,216,199,213,205,213,208,215,
+    211,217,214,219,217,221,219,223,221,225,223,227,225,228,227,230,229,232,231,234,233,236,234,237,236,239,237,241,238,242,239,244,240,246,240,250,238,0,226,53,
+    126,89,109,88,100,3,49,54,44,51,40,49,34,49,24,62,209,131,170,150,169,159,172,165,176,171,181,176,185,181,190,186,194,191,198,195,203,198,207,202,
+    212,205,216,207,222,207,232,194,48,125,86,106,87,97,84,91,80,85,75,80,71,75,66,70,62,66,58,62,53,58,3,49,54,45,51,40,49,34,49,24,
+    62,203,133,169,151,169,159,172,166,176,172,181,177,185,182,190,186,194,191,198,195,203,199,207,202,211,205,216,207,222,207,232,193,54,123,87,105,87,97,84,
+    90,80,85,75,79,71,74,66,70,62,65,58,61,53,57,1,83,90,78,85,72,81,65,79,55,88,238,188,213,200,212,205,213,209,215,212,216,214,219,217,
+    221,219,223,222,225,224,227,226,229,228,231,230,233,232,234,233,236,235,238,236,239,238,241,239,243,240,245,240,247,240,250,238,1,226,70,122,91,107,89,99,
+    1,84,92,79,87,73,82,67,80,56,89,234,190,213,201,212,206,213,209,215,212,216,215,218,217,220,219,223,222,224,224,226,226,228,228,230,230,232,231,234,
+    233,236,234,237,236,239,237,241,238,242,239,244,240,246,240,249,238,0,225,75,120,91,106,89,98,1,85,92,79,86,74,82,67,79,56,88,229,192,213,201,
+    212,206,213,209,214,212,216,215,218,217,220,219,223,222,224,224,226,226,228,228,230,230,232,231,234,233,236,235,237,236,239,237,240,238,242,240,244,240,246,240,
+    249,239,255,226,80,118,92,106,89,98,1,4,234,89,124,96,112,91,107,81,113,247,218,234,225,232,228,232,230,233,232,234,233,235,234,236,236,237,237,238,
+    238,239,239,240,240,241,241,242,242,243,243,244,244,245,245,246,245,247,246,247,247,248,247,249,248,250,248,251,249,252,249,253,248,255,246,1,4,235,94,121,
+    98,111,92,105,82,112,242,220,233,226,232,228,232,230,233,232,234,233,235,234,236,236,237,237,238,238,239,239,240,240,241,241,242,242,243,243,244,244,245,245,
+    246,245,247,246,247,247,248,248,249,248,250,249,251,249,252,249,253,249,254,247,2,66,26,97,104,92,98,85,93,73,101,219,200,213,206,213,209,213,212,215,
+    214,216,216,218,218,220,220,221,222,223,223,224,225,226,227,227,228,229,229,230,231,232,232,233,233,234,234,235,235,237,236,238,237,240,237,242,236,248,224,96,
+    120,97,110,90,107,2,94,97,88,91,82,86,75,83,66,90,206,194,205,199,206,203,208,206,210,209,212,212,215,214,217,217,219,219,221,221,224,224,226,226,
+    228,228,230,230,232,231,233,233,235,235,237,236,239,238,240,239,242,240,244,241,246,240,252,228,108,120,105,111,100,104,2,95,96,89,91,83,85,76,81,67,
+    87,202,196,203,200,205,204,207,207,210,209,212,212,214,215,217,217,219,219,221,222,223,224,226,226,228,228,230,230,231,232,233,233,235,235,237,236,238,238,240,
+    239,242,240,244,241,246,241,251,230,112,118,106,110,101,103,5,60,60,56,56,51,52,46,50,38,59,133,133,141,140,147,147,153,153,159,160,164,166,170,171,
+    175,177,181,182,186,187,191,191,196,196,200,200,205,204,210,206,218,197,124,123,115,116,109,109,103,102,97,96,92,91,86,85,81,80,75,74,70,70,65,65,
+    4,56,55,51,51,47,47,43,45,37,51,139,146,150,151,155,157,161,163,166,168,172,173,177,179,182,184,187,188,191,193,196,197,200,201,205,205,209,209,213,
+    211,219,205,118,110,107,105,101,99,95,93,90,88,84,82,79,77,74,72,69,68,65,63,60,59,2,95,87,87,83,81,78,76,74,69,75,188,199,198,200,
+    202,203,205,206,208,209,211,212,214,215,216,218,219,220,221,222,224,225,226,227,228,229,230,231,232,233,234,235,236,237,238,239,240,241,241,242,243,244,244,245,
+    246,246,248,241,126,114,112,109,105,104,1,89,85,84,80,78,75,73,69,68,68,193,207,204,208,207,210,210,212,213,214,215,217,217,219,220,221,222,223,224,
+    225,226,227,228,229,230,231,231,232,233,234,235,236,236,237,238,239,239,240,241,242,242,243,243,244,244,246,246,244,117,100,102,96,95,91,1,90,85,84,79,
+    79,74,74,68,70,64,191,209,203,208,207,210,210,212,212,215,215,217,217,219,220,221,222,223,224,225,226,227,228,229,230,231,231,233,233,234,235,236,236,238,
+    238,239,239,241,240,242,242,243,243,245,243,247,244,247,119,98,103,95,96,90,0,250,0,117,93,101,90,94,84,89,77,217,235,228,233,231,233,232,234,234,
+    235,235,236,236,237,237,238,238,239,239,240,240,241,241,242,242,243,243,244,244,245,245,245,246,246,246,247,247,248,248,248,248,249,249,250,249,250,250,251,250,
+    252,251,252,251,254,0,248,3,119,91,102,89,95,82,91,73,215,236,227,233,230,234,232,234,233,235,235,236,236,237,237,238,238,239,239,240,240,241,241,242,
+    242,243,243,244,244,245,245,246,245,246,246,247,247,248,248,248,248,249,249,250,249,251,250,251,250,252,250,253,250,255,1,92,84,87,78,82,72,78,65,76,
+    52,186,213,201,211,206,212,209,214,212,216,215,218,217,220,219,222,221,224,223,225,225,227,227,229,229,231,231,233,232,234,234,236,236,238,237,239,238,241,239,
+    242,240,244,241,246,241,249,239,3,125,93,106,92,98,87,1,92,82,86,76,81,70,77,63,77,47,184,213,200,211,205,212,209,214,212,216,214,218,217,220,
+    219,222,221,224,223,226,226,228,227,230,229,231,231,233,233,235,234,237,236,238,237,240,239,241,240,243,241,245,241,247,241,251,237,7,127,93,107,91,99,87,
+    0,85,74,80,69,75,64,72,56,72,38,189,218,205,215,209,216,213,217,215,219,218,221,220,223,222,225,224,227,226,228,228,230,230,232,232,234,233,235,235,
+    237,236,238,237,240,239,241,240,243,241,244,242,246,242,248,242,252,237,11,117,84,99,83,91,79,2,49,42,46,38,44,33,43,26,48,2,138,176,159,175,
+    167,178,173,182,178,186,183,190,188,194,192,198,196,202,200,206,203,210,207,214,210,218,212,223,213,230,208,254,118,80,97,81,89,78,83,74,78,70,73,66,
+    68,62,64,58,60,54,56,50,53,46,2,50,42,47,38,45,33,44,26,49,253,137,177,158,175,167,178,173,182,178,186,183,190,187,194,192,198,196,202,200,
+    206,203,210,206,214,209,218,211,223,212,231,206,4,119,79,98,80,89,78,83,74,78,70,73,66,69,62,64,58,60,54,56,50,53,46,0,82,60,72,57,
+    68,53,66,46,70,17,182,213,199,211,205,212,209,214,212,217,215,219,218,222,221,224,224,227,226,229,229,231,231,234,233,236,235,238,237,240,239,242,241,244,
+    242,246,243,248,245,250,246,252,246,254,245,4,238,31,123,88,105,89,96,87,0,86,73,81,68,76,61,74,53,78,19,188,219,204,216,209,217,212,218,215,
+    220,218,221,220,223,222,225,224,227,226,229,228,231,230,232,231,234,233,236,234,237,236,239,237,240,239,242,240,243,240,245,241,247,241,249,240,255,232,30,118,
+    81,100,81,92,77,0,86,73,81,67,76,61,74,52,79,13,189,219,204,216,209,217,212,218,215,220,218,222,220,223,222,225,224,227,226,229,228,231,230,232,
+    231,234,233,236,235,237,236,239,237,240,238,242,240,243,240,245,241,247,241,250,240,255,231,35,118,81,100,81,92,77,0,237,43,124,84,107,82,101,73,105,
+    29,212,239,225,235,229,235,231,235,233,236,234,237,236,238,237,239,238,240,239,241,240,242,241,242,242,243,243,244,244,245,245,246,245,247,246,247,247,248,247,
+    249,248,250,248,250,249,251,249,252,249,253,249,255,247,4,0,236,48,124,84,107,81,101,72,106,24,213,239,225,235,229,235,231,235,233,236,234,237,236,238,
+    237,239,238,240,239,241,240,242,241,242,242,243,243,244,244,245,245,246,245,247,246,247,247,248,247,249,248,250,248,251,249,251,249,252,249,254,249,0,246,5,
+    1,94,80,89,74,84,67,82,56,90,255,186,216,200,213,205,214,209,215,212,217,214,219,217,221,219,223,221,224,223,226,225,228,227,230,229,232,231,234,232,
+    235,234,237,235,239,237,240,238,242,239,244,239,246,239,249,237,0,225,54,126,88,108,88,100,83,1,93,79,88,73,83,66,81,55,89,249,186,215,200,212,
+    205,213,208,215,211,217,214,219,217,221,219,223,221,224,223,227,225,228,227,230,229,232,231,234,233,236,234,237,236,239,237,241,238,242,239,244,240,246,240,249,
+    238,0,225,60,125,89,108,88,100,84,1,93,79,87,73,83,66,81,55,89,244,187,214,200,212,205,213,209,215,212,217,214,219,217,221,219,223,221,225,223,
+    227,226,228,227,230,229,232,231,234,233,236,234,237,236,239,237,241,238,242,239,244,240,246,240,249,238,0,225,65,123,90,108,88,99,84,3,54,44,51,40,
+    49,34,49,24,62,195,135,168,151,169,159,172,166,176,172,181,177,185,182,190,187,194,191,198,195,203,199,207,202,211,205,216,207,222,207,232,194,61,121,88,
+    105,87,96,84,90,80,84,76,79,71,74,66,69,62,65,58,61,53,57,49,3,54,45,50,40,48,35,48,24,62,188,137,168,152,168,160,172,166,176,172,
+    181,177,185,182,190,187,194,191,198,195,203,199,207,203,211,206,216,208,221,208,232,194,68,119,89,104,88,96,84,90,80,84,76,79,71,74,66,69,62,65,
+    58,61,53,57,49,1,91,78,85,72,80,66,78,56,87,227,192,212,201,211,206,212,209,214,212,216,215,218,217,221,220,223,222,225,224,227,226,229,228,231,
+    230,232,232,234,233,236,235,238,236,239,238,241,239,243,240,244,241,246,241,249,239,0,226,81,118,93,105,90,98,85,2,99,87,93,81,88,73,86,62,95,
+    220,188,208,197,207,202,208,205,211,208,213,211,215,214,217,216,219,219,222,221,224,223,226,225,228,227,230,229,232,231,234,233,235,234,237,236,239,237,241,238,
+    243,239,245,239,248,238,255,224,93,127,102,114,98,106,93,2,98,87,93,81,88,74,85,64,93,215,190,206,198,207,202,208,206,210,209,212,211,215,214,217,
+    217,219,219,222,221,224,223,226,225,228,227,230,229,232,231,233,233,235,234,237,236,239,237,241,238,242,239,244,240,247,238,254,225,99,124,103,113,99,105,93,
+    1,236,100,119,99,109,93,104,83,110,237,222,232,226,231,229,232,230,233,232,234,233,235,235,236,236,237,237,238,238,239,239,240,240,241,241,242,242,243,243,
+    244,244,245,245,246,246,247,246,247,247,248,248,249,248,250,249,250,249,251,249,252,249,254,248,3,2,236,114,127,110,118,103,112,93,117,231,220,229,224,229,
+    226,229,228,231,230,232,231,233,233,234,234,235,235,236,237,238,238,239,239,240,240,241,241,242,242,243,243,244,244,245,245,246,246,247,246,247,247,248,248,249,
+    248,250,249,251,249,252,249,253,248,2,2,97,91,91,84,86,78,82,68,88,202,197,204,201,206,204,208,207,210,210,212,212,214,215,217,217,219,219,221,221,
+    223,224,225,226,227,228,229,229,231,231,233,233,235,234,236,236,238,237,240,239,241,240,243,241,245,240,250,230,112,117,106,109,100,102,94,2,95,90,90,84,
+    84,77,80,69,84,197,198,202,201,204,204,207,207,209,210,212,212,214,215,217,217,219,220,221,222,223,224,225,226,228,228,230,230,231,232,233,234,235,235,237,
+    237,238,238,240,240,241,241,243,242,245,242,249,233,117,115,108,108,102,102,96,2,94,90,89,84,83,78,78,71,81,194,200,201,202,204,205,207,207,209,210,
+    212,213,214,215,217,218,219,220,221,222,223,224,225,226,227,228,229,230,231,232,233,234,235,235,236,237,238,238,240,240,241,241,243,242,244,243,248,236,121,113,
+    109,107,103,101,96,4,54,52,50,48,46,44,43,39,46,134,148,148,152,154,158,160,163,166,169,171,174,176,179,181,184,186,189,191,193,195,198,200,202,204,
+    206,208,210,212,213,217,210,122,108,108,104,102,98,96,93,90,87,85,82,80,77,75,72,70,67,65,63,61,58,56,
+};
 
-typedef struct {
-    const int16_t *fa[NUM_VOICES], *fb[NUM_VOICES];      /* the two frames around the position, at the right level */
-    float w[NUM_VOICES], dw[NUM_VOICES];                 /* the blend between them */
-    float inc[NUM_VOICES], amp[NUM_VOICES], damp[NUM_VOICES];
-    int mask[NUM_VOICES];                                /* samples in this level - 1 */
-    float sz[NUM_VOICES];
-    float k[NUM_VOICES], dk[NUM_VOICES];                 /* PWM's width, BELL's FM depth, PLUCK's brightness */
-    uint8_t vl[NUM_VOICES]; int nvl;                     /* the voices on, in order (each sample only those) */
-} BankEBlock;
-static inline int ve_built(uint32_t v) { return v == VE_PWM || v == VE_RING || v == VE_BELL || v == VE_PLUCK || v >= VE_FIRST_ADD; }
+/* ================= NES: XYLO and the flute re-thought, the Disk System's voice, and DUTY =================
+ * Six voices play the recordings the firmware already has - XYLO's (POCKET's) and the Mellotron flute's - each
+ * with its own tape heads, so nothing new is stored but a little code (and a table to play XYLO backwards):
+ *   MALLET  - XYLO's strike, and the flute's breath swelling in under it an octave up;
+ *   CHOIR   - the flute three times: itself, a fifth and an octave up, each a hair off and on its own slow wobble;
+ *   STUTTER - XYLO's strike struck again and again, faster each time (from a sixteenth's half), the roll over and over
+ *             while the note is held; let go, the strike sounding rings on;
+ *   REVERSE - XYLO's recording played backwards (a swell up into the strike), then once forwards, soft, an eighth on;
+ *   RING    - XYLO ring-modulated by a tone a fifth (and a hair) up - a clanging bell - on a slowly wobbling tape;
+ *   XYLO    - XYLO itself (as POCKET played it): the nearest recording struck, ringing its whole decay.
+ * WOW is the Famicom Disk System's (FDS) channel, step for step: a 64-step, 64-level wave, its gain ramping up in 32 steps,
+ * its modulator stepping the pitch, and its own soft output filter. DUTY plays "The NES Soundfont"'s DUTY, measured
+ * frames from the note's start (NES_Z, NES_D): held, it goes round its repeating stretch; from C5 up, its high one. */
+enum { CN_0 = 8,
+       CN_PH = CN_0,                        /* + v: FDS's and DUTY's phase */
+       CN_HF = CN_0 + 8,                    /* + v: DUTY: the frame playing */
+       CN_T  = CN_0 + 16,                   /* DUTY: the note's time, as its recording runs (faster up the keys) */
+       CN_LP = CN_0 + 17,                   /* FDS: its output filter */
+       CN_TM, CN_RP, CN_RC, CN_RF,          /* the tapes' time (s); REVERSE: its place, the piece read, its fade in */
+       CN_SC, CN_SK, CN_SL,                 /* STUTTER: samples left of this strike, which strike, its length */
+       CN_RL, CN_QL,                        /* REVERSE's echo, CHOIR: their dulling */
+       CN_RE,                               /* REVERSE: when its echo comes (s; 0 not yet, -1 done) */
+       CN_RG,                               /* RING: its tone's phase */
+       CN_XL1, CN_XL2,                      /* XYLO far under its recordings (under F2): its main tone only */
+       CN_END };
+typedef char cn_fits[(CN_END <= 64) ? 1 : -1];
+static const float VN_GAIN[NUM_VOICES] = { 1.364f, 1.667f, 0.474f, 1.855f, 1.364f, 1.452f, 1.731f, 1.452f };   /* (each about as loud as the others, measured) */
 
-
-static inline float e_clamp01(float x) { return x < 0.0f ? 0.0f : (x > 1.0f ? 1.0f : x); }
-
-/* the position (0..1) and level each voice wants at a note's age */
-static float bank_e_pos(uint32_t v, NoteVoice *nv, float age, float blk_s, float *amp) {
-    float *cf = nv->cf;
-    float a = 1.0f, pos = 0.0f;
-    switch (v) {
-    case VE_BELL: a = 0.14f + 0.86f * expf(-age * 1.1f); break;                 /* struck, then a soft ring left */
-    case VE_PLUCK: a = expf(-age * 1.5f); break;                                /* dies away */
-    case VE_GROWL: pos = e_clamp01(age / 3.0f); pos = pos * pos * 0.97f; break;   /* meaner the longer you hold */
-    case VE_FOLDS:                                                              /* the fold wobbling quickly */
-        cf[CE_LFO + v] += 4.8f * blk_s; if (cf[CE_LFO + v] >= 1.0f) cf[CE_LFO + v] -= 1.0f;
-        pos = 0.35f + 0.25f * fast_sin(cf[CE_LFO + v]) + 0.2f * e_clamp01(age / 2.0f); break;
-    default: pos = 0.0f; break;                                                /* (the built voices: no table) */
+/* ---- FDS: its 6-bit wave, averaged over each sample as its steps fall ---- */
+static float g_fw[65], g_fc[66];
+static void fds_table(void) {
+    float m = 0.0f, c = 0.0f;
+    for (int i = 0; i < 64; i++) {
+        float x = (float)i * (6.2831853f / 64.0f);
+        float w = sinf(x) + 0.45f * sinf(2.0f * x + 0.3f) + 0.25f * sinf(3.0f * x);
+        float t = floorf(31.5f + 20.0f * w + 0.5f); if (t < 0.0f) t = 0.0f; if (t > 63.0f) t = 63.0f;
+        g_fw[i] = t * (1.0f / 31.5f); m += g_fw[i];
     }
-    *amp = a;
-    return e_clamp01(pos);
+    m *= 1.0f / 64.0f;
+    for (int i = 0; i < 64; i++) { g_fw[i] -= m; g_fc[i] = c; c += g_fw[i]; }
+    g_fc[64] = c; g_fw[64] = g_fw[63];
 }
-
-static void bank_e_prepare(NoteVoice *nv, uint32_t layers, float inc, int n, BankEBlock *be) {
-    float blk_s = (float)n / (float)FM1_AUDIO_RATE;
-    be->nvl = 0;
-    for (uint32_t v = 0u; v < NUM_VOICES; v++) if (layers & LAYER_BIT(v)) be->vl[be->nvl++] = (uint8_t)v;
-    float age = nv->age;
-    if (age < 0.0001f) {                                       /* a fresh note: different start for each voice */
-        for (uint32_t v = 0u; v < NUM_VOICES; v++) nv->cf[CE_LFO + v] = (float)((nv->lfsr >> (v * 3u)) & 7u) * 0.125f;
-        nv->cf[CE_LFO + VE_PLUCK] = 0.0f; nv->cf[CE_PK2] = 0.0f;   /* (PLUCK's: its filter, from silence) */
-        nv->cf[CE_F5R] = 0.0f;
+static inline float fds_isum(float x) { int j = (int)x; if (j > 63) j = 63; return g_fc[j] + (x - (float)j) * g_fw[j]; }
+static inline float fds_avg(float p0, float vi) {
+    float p1 = p0 + vi, s;
+    if (p1 < 1.0f) s = fds_isum(p1 * 64.0f) - fds_isum(p0 * 64.0f);
+    else s = g_fc[64] - fds_isum(p0 * 64.0f) + fds_isum((p1 - 1.0f) * 64.0f);
+    return s / (vi * 64.0f);
+}
+typedef struct {
+    float inc[NUM_VOICES], g[NUM_VOICES];
+    const NesZone *z[NUM_VOICES];
+    float ep[NUM_VOICES][4], el[NUM_VOICES][4]; int ne[NUM_VOICES], kf[NUM_VOICES];   /* DUTY's hard frames */
+    const uint8_t *ca[NUM_VOICES], *cb[NUM_VOICES];
+    float ga[NUM_VOICES], gb[NUM_VOICES], w[NUM_VOICES], dw[NUM_VOICES];               /* DUTY's smooth frames */
+    float lpa;                                            /* FDS: its filter's step */
+    int ni, xz;                                           /* the note's tape heads; XYLO's recording for it */
+    float rx[XY_NZONES], rf[MF_NZONES], rq[3];            /* tape samples a sample: XYLO's and the flute's (each recording), CHOIR's three */
+    float e8;                                             /* an eighth note (s) */
+    float mal_f;                                          /* MALLET: the flute's level */
+    float rq_g;                                           /* CHOIR: its swell */
+    float st_d0;                                          /* STUTTER: its first strike's length (samples) */
+    float fx;                                             /* the note (Hz) */
+    int held;                                             /* the key down (or held by HOLD, the pedal) */
+    int frz;                                              /* SAMPLES, caught by HOLD: XYLO's sounds stop fading (a freeze) */
+    float rg_k, rg_inc;                                   /* RING: the tape's wobble (x the pitch), its tone's step */
+    float xy_la;                                          /* XYLO: under F2, its low-pass's step (0: none) */
+    uint8_t vl[NUM_VOICES]; int nvl;
+} BankNBlock;
+static float n_pos(const NesZone *z, float t) {            /* where in its frames (-1: past its end) */
+    float p = t * (float)z->kr;
+    if (p < (float)(z->n - 1)) return p;
+    if (!z->le) return -1.0f;
+    float L = (float)(z->le - z->ls);
+    p -= (float)z->ls;
+    p -= L * floorf(p / L);
+    return (float)z->ls + p;
+}
+static void n_hard_frame(BankNBlock *bn, uint32_t v, const NesZone *z, int k) {
+    const uint8_t *fr = &NES_D[z->off + (uint32_t)k * 9u];
+    int ns = fr[0]; if (ns < 1) ns = 1; if (ns > 4) ns = 4;
+    for (int s = 0; s < ns; s++) {
+        bn->ep[v][s] = (float)fr[1 + 2 * s] * (1.0f / 256.0f);
+        bn->el[v][s] = (float)(int8_t)fr[2 + 2 * s] * z->scale;
     }
+    bn->ne[v] = ns;
+}
+static inline float n_frame_gain(const NesZone *z, const uint8_t *c) { return z->scale * exp2f(-(float)c[0] * 0.125f); }
+static void n_smooth(BankNBlock *bn, uint32_t v, const NesZone *z, float t, float t1, int n) {
+    float p0 = n_pos(z, t);
+    if (p0 < 0.0f) p0 = (float)(z->n - 1);
+    int k = (int)p0, k2 = k + 1;
+    if (z->le && k2 >= (int)z->le) k2 = z->ls;
+    if (k2 >= (int)z->n) k2 = (int)z->n - 1;
+    float p1 = n_pos(z, t1);
+    float w0 = p0 - (float)k, w1 = (p1 < p0) ? 1.0f : p1 - (float)k;
+    if (w1 > 1.0f) w1 = 1.0f;
+    bn->z[v] = z;
+    bn->ca[v] = &NES_D[z->off + (uint32_t)k * 65u];
+    bn->cb[v] = &NES_D[z->off + (uint32_t)k2 * 65u];
+    bn->ga[v] = n_frame_gain(z, bn->ca[v]);
+    bn->gb[v] = n_frame_gain(z, bn->cb[v]);
+    bn->w[v] = w0; bn->dw[v] = (w1 - w0) / (float)n;
+}
+static inline float n_cyc(const uint8_t *c, float p) {     /* a 64-point cycle at phase p */
+    float x = p * 64.0f;
+    int j = (int)x; float t = x - (float)j; j &= 63; int jn = (j + 1) & 63;
+    return (float)(int8_t)c[1 + j] + t * (float)((int8_t)c[1 + jn] - (int8_t)c[1 + j]);
+}
+static inline float n_fin(float x) { return (x > -4.0f && x < 4.0f) ? x : 0.0f; }   /* (a note from another bank: its leftovers) */
+/* a note moved to another bank (or back): its tapes start again when it next plays here */
+static void nes_forget(NoteVoice *nv) {
+    int ni = (int)(nv - g_pool);
+    if (ni >= 0 && ni < (int)MAX_NOTES) g_xh_ok[ni] = 0u;
+}
+static void bank_n_prepare(NoteVoice *nv, uint32_t layers, float inc, int n, BankNBlock *bn) {
+    float *cf = nv->cf;
+    const float blk_s = (float)n / (float)FM1_AUDIO_RATE;
+    if (!g_xh_init) { xh_tables(); fds_table(); }
+    const int ni = (int)(nv - g_pool);
+    bn->ni = ni;
+    if (nv->age < 0.0001f) {                                /* a fresh note: from its recording's start */
+        for (uint32_t v = 0u; v < NUM_VOICES; v++) { cf[CN_PH + v] = 0.0f; cf[CN_HF + v] = 0.0f; }
+        cf[CN_T] = 0.0f; cf[CN_LP] = 0.0f;
+    }
+    cf[CN_LP] = n_fin(cf[CN_LP]);
+    const float f = inc * (float)FM1_AUDIO_RATE;
+    XHead *H = g_xh[ni];
+    if (nv->age < 0.0001f || !g_xh_ok[ni] || g_xh_t0[ni] != nv->t0) {   /* the tapes: struck now */
+        const int again = g_xh_ok[ni] && g_xh_t0[ni] == nv->t0;   /* (the same note struck again - OMNI's chord change) */
+        for (int k = 0; k < XH_N; k++) {
+            XHead *h = &H[k];
+            float o = 0.0f;
+            if (again && (h->on & 1u)) {             /* (where it was: faded out from there, not cut) */
+                o = h->s0 + (h->s1 - h->s0) * h->fr;
+                if (k != XH_MALF && (k < XH_CH0 || k > XH_CH2)) o *= XY_ZONE[h->z].gain * h->env;
+            }
+            h->dc = again ? h->dc + o : 0.0f;
+            h->on = 0u;
+        }
+        for (int k = CN_TM; k < CN_END; k++) cf[k] = 0.0f;
+        cf[CN_RC] = -1.0f; cf[CN_SK] = -1.0f;
+        g_xh_t0[ni] = nv->t0; g_xh_ok[ni] = 1u;
+    }
+    const float tm = cf[CN_TM], tm1 = tm + blk_s;
+    cf[CN_TM] = tm1;
+    const uint8_t rs = g_xh_rs[ni];                         /* (voices struck again now: from where each was, faded) */
+    float rs_lv = 1.0f;
+    if (rs) {
+        g_xh_rs[ni] = 0u;
+        if (g_bank == BANK_NES && g_hold_on && nv->xfrz) {   /* (frozen by HOLD: as loud as the note's frozen strike) */
+            static const uint8_t RH[4] = { XH_XY, XH_RG, XH_MAL, XH_RV };
+            for (int q = 0; q < 4; q++) if ((H[RH[q]].on & 2u) && !(rs & (q == 0 ? LAYER_BIT(VN_XYLO) : q == 1 ? LAYER_BIT(VN_RING) : q == 2 ? LAYER_BIT(VN_MALLET) : LAYER_BIT(VN_REVERSE)))) { rs_lv = H[RH[q]].env; break; }
+        }
+        static const uint8_t RK[4] = { XH_XY, XH_RG, XH_MAL, XH_RV };
+        for (int q = 0; q < 4; q++) {
+            XHead *h = &H[RK[q]];
+            if (h->on & 1u) h->dc += (h->s0 + (h->s1 - h->s0) * h->fr) * XY_ZONE[h->z].gain * h->env;
+        }
+    }
+    #define XH_AGAIN(vv) (tm == 0.0f || (rs & LAYER_BIT(vv)))
+    const int hi = f >= 508.0f;                             /* (DUTY: from C5 up, its high recording) */
+    const float rate = f * (hi ? (1.0f / 523.25f) : (1.0f / 261.63f));
+    const float t0 = cf[CN_T], t1 = t0 + blk_s * rate;
+    cf[CN_T] = t1;
+    const float age = nv->age;
+    const int fr = (int)(age * 60.0f);
+    const float rr = 1.0f / (float)FM1_AUDIO_RATE;
+    const float E8 = 30.0f / (float)(g_seq_bpm > 20 ? g_seq_bpm : 120);   /* (an eighth note, at the tempo) */
+    const int xz = xy_zone_f(f), mz = mf_zone_f(f);
+    bn->xz = xz; bn->e8 = E8; bn->fx = f; bn->held = nv->active || nv->sustained;
+    bn->frz = g_bank == BANK_NES && g_hold_on && nv->xfrz;
+    {   float fc = f > 6000.0f ? 6000.0f : f;
+        for (uint32_t k = 0u; k < XY_NZONES; k++) bn->rx[k] = fc * 0.25f / XY_ZONE[k].hz;
+        for (uint32_t k = 0u; k < MF_NZONES; k++) bn->rf[k] = fc * g_mf_rk[k]; }
+    bn->nvl = 0;
     for (uint32_t v = 0u; v < NUM_VOICES; v++) {
         if (!(layers & LAYER_BIT(v))) continue;
-        float a0, a1;
-        float p0 = bank_e_pos(v, nv, age, blk_s, &a0);
-        float p1 = p0; a1 = a0;
-        if (v == VE_GROWL || v == VE_BELL || v == VE_PLUCK) {    /* smooth: look at the block's end */
-            float dummy; p1 = bank_e_pos(v, nv, age + blk_s, 0.0f, &dummy); a1 = dummy;
-        }
-        g_e_pos[v] = p0;
-        float vi = inc;
-        if (ve_built(v)) {                                     /* PWM, RING, BELL, PLUCK, 5TH+OCT: built as they play */
-            be->inc[v] = vi;
-            float g = WTE_LEVEL * VE_GAIN[v];
-            be->amp[v] = g * a0; be->damp[v] = g * (a1 - a0) / (float)n;
-            float k0 = 0.0f, k1 = 0.0f;
-            if (v == VE_PWM) {                                 /* its width: 50% swept to 12% and back, about 0.4 Hz */
-                float *lp = &nv->cf[CE_LFO + v];
-                k0 = 0.5f - 0.38f * (0.5f + 0.5f * fast_sin(*lp));
-                *lp += 0.42f * blk_s; if (*lp >= 1.0f) *lp -= 1.0f;
-                k1 = 0.5f - 0.38f * (0.5f + 0.5f * fast_sin(*lp));
-            } else if (v == VE_BELL) {                         /* FM depth: bright at the strike, then mellow */
-                k0 = 0.09f + 0.5f * expf(-age * 2.6f);
-                k1 = 0.09f + 0.5f * expf(-(age + blk_s) * 2.6f);
-            } else if (v == VE_PLUCK) {                        /* its filter: open at the snap, closing fast; higher notes brighter */
-                float pf = 0.55f + 28.0f * vi; if (pf > 1.6f) pf = 1.6f;
-                k0 = (0.035f + 0.55f * expf(-age * 7.0f)) * pf;
-                k1 = (0.035f + 0.55f * expf(-(age + blk_s) * 7.0f)) * pf;
-                if (k0 > 0.92f) k0 = 0.92f;
-                if (k1 > 0.92f) k1 = 0.92f;
-            }
-            be->k[v] = k0; be->dk[v] = (k1 - k0) / (float)n;
+        bn->g[v] = VN_GAIN[v];
+        if (v == VN_FDS) {                                   /* its gain up in 32 steps; its modulator, stepping */
+            bn->vl[bn->nvl++] = (uint8_t)v;
+            int gn = fr * 4; if (gn > 32) gn = 32;
+            bn->g[v] *= (float)gn * (1.0f / 32.0f);
+            int ms = (int)(age * (5.5f * 32.0f)) & 31;       /* (the modulator's table: +1 x8, -1 x16, +1 x8) */
+            int ctr = ms < 8 ? ms : (ms < 24 ? 16 - ms : ms - 32);
+            float fq = f * (1.0f + (float)ctr * 0.0026f);
+            if (fq > 16000.0f) fq = 16000.0f;
+            bn->inc[v] = fq * rr;
+            bn->lpa = 1.0f - expf(-6.2831853f * 2000.0f * rr);
             continue;
         }
-        /* the level of detail: the most harmonics that stay under half the sample rate */
-        int lv = 0;
-        /* less shrill: drop the harmonics above about 9 kHz (the next simpler
-         * version of the wave), which also keeps high notes clean */
-        while (lv < 5 && (float)(64 >> lv) * vi >= 0.204f) lv++;
-        float fp = p0 * 15.0f;
-        int fa = (int)fp; if (fa > 14) fa = 14;
-        float w0 = fp - (float)fa;
-        float w1 = p1 * 15.0f - (float)fa;
-        w1 = e_clamp01(w1);
-        int tb = VE_TABLE[v];
-        be->fa[v] = &WTE[tb][fa][WTE_LEVEL_OFF[lv]];
-        be->fb[v] = &WTE[tb][fa + 1][WTE_LEVEL_OFF[lv]];
-        be->w[v] = w0; be->dw[v] = (w1 - w0) / (float)n;
-        be->sz[v] = (float)(256 >> lv);
-        be->mask[v] = (256 >> lv) - 1;
-        be->inc[v] = vi;
-        float g = WTE_LEVEL * VE_GAIN[v] * (1.0f / 32768.0f);
-        be->amp[v] = g * a0; be->damp[v] = g * (a1 - a0) / (float)n;
+        if (v == VN_DUTY) {
+            const NesZone *z = &NES_Z[v][hi];
+            float p0 = n_pos(z, t0);
+            if (p0 < 0.0f) continue;                        /* (past its end: silent) */
+            bn->vl[bn->nvl++] = (uint8_t)v;
+            bn->inc[v] = inc;
+            bn->g[v] *= hi ? NES_HIG[v] : 1.0f;
+            if (z->hard) {
+                int k = (int)p0;
+                if (age < 0.0001f) cf[CN_HF + v] = (float)k;
+                bn->z[v] = z; bn->kf[v] = k;
+                n_hard_frame(bn, v, z, (int)cf[CN_HF + v]);
+            } else {
+                n_smooth(bn, v, z, t0, t1, n);
+            }
+            continue;
+        }
+        bn->vl[bn->nvl++] = (uint8_t)v;
+        if (v == VN_MALLET) {                                /* the strike now; the flute from 50 ms, swelling 0.35 s */
+            if (XH_AGAIN(VN_MALLET)) { float d = H[XH_MAL].dc; xh_strike(&H[XH_MAL], xz); H[XH_MAL].dc = d; if (rs) H[XH_MAL].env = rs_lv; }
+            if (!(H[XH_MALF].on & 1u)) xh_strike(&H[XH_MALF], mz);
+            float k = (tm1 - 0.05f) * (1.0f / 0.35f);
+            bn->mal_f = k < 0.0f ? 0.0f : (k > 1.0f ? 1.0f : k);
+        } else if (v == VN_CHOIR) {                          /* three flutes, each its own slow wobble and flutter */
+            static const float QR[3] = { 1.0f, 1.503f, 1.996f }, QW[3] = { 0.40f, 0.53f, 0.66f };
+            for (int k = 0; k < 3; k++) {
+                if (!(H[XH_CH0 + k].on & 1u)) xh_strike(&H[XH_CH0 + k], mz);
+                float sp = 1.0f + 0.004f * fast_sin(QW[k] * tm1 + (float)k * 0.159f)
+                                + 0.0012f * fast_sin(7.5f * tm1 + (float)k * 0.318f);
+                bn->rq[k] = bn->rf[H[XH_CH0 + k].z] * QR[k] * sp;
+            }
+            float a = tm1 * (1.0f / 0.08f);
+            bn->rq_g = a > 1.0f ? 1.0f : a;
+        } else if (v == VN_STUTTER) {
+            if (XH_AGAIN(VN_STUTTER)) { cf[CN_SK] = 0.0f; cf[CN_SC] = 0.0f; cf[CN_SL] = 0.0f; }
+            bn->st_d0 = E8 * 0.25f * (float)FM1_AUDIO_RATE;
+        } else if (v == VN_REVERSE) {                        /* backwards from its loop's end down to its start */
+            if (XH_AGAIN(VN_REVERSE)) {                      /* (round robin, as XYLO: the recordings nearest, taking turns) */
+                float lv;
+                int z = xy_rr_pick(f, g_xy_rrv, &lv);
+                cf[CN_RP] = (float)(XY_ZONE[z].ls + XY_ZONE[z].len - 2u);
+                cf[CN_RC] = -1.0f; cf[CN_RF] = 0.0f; cf[CN_RE] = 0.0f;
+                H[XH_RV].z = (uint8_t)z; H[XH_RV].on = 0u; H[XH_RV].env = rs ? lv * rs_lv : lv;
+            }
+            if (cf[CN_RE] > 0.0f && tm1 >= cf[CN_RE] + (rs & LAYER_BIT(VN_REVERSE) ? 1.0e9f : 0.0f)) {   /* (its echo, as loud) */
+                float lv = H[XH_RV].env;
+                xh_strike(&H[XH_RV], H[XH_RV].z); H[XH_RV].env = lv; cf[CN_RE] = -1.0f;
+            }
+        } else if (v == VN_RING) {                           /* struck now; the tape wobbling (0.3%, 0.7 Hz; 0.12%, 7.5 Hz) */
+            if (XH_AGAIN(VN_RING)) { float d = H[XH_RG].dc; xh_strike(&H[XH_RG], xz); H[XH_RG].dc = d; if (rs) H[XH_RG].env = rs_lv; cf[CN_RG] = 0.0f; }
+            float ph = (float)nv->note_idx * (0.3f * 0.159155f);
+            float sp = 1.0f + 0.003f * fast_sin(0.7f * tm1 + ph) + 0.0012f * fast_sin(7.5f * tm1 + 2.0f * ph);
+            bn->rg_k = sp;
+            float ri = f * 1.5045f * sp * rr;                /* (a fifth and a hair up) */
+            bn->rg_inc = ri < 0.45f ? ri : 0.45f;
+        } else if (v == VN_XYLO) {                           /* struck now; far under its recordings, a 2-pole low-pass at 2.2x */
+            if (XH_AGAIN(VN_XYLO)) {                         /* round robin: each note's hits take turns between the
+                                                                recordings nearest it, all as loud (no more work, no tape) */
+                float lv;
+                int z = xy_rr_pick(f, g_xy_rrc, &lv);
+                float d = H[XH_XY].dc;
+                xh_strike(&H[XH_XY], z);
+                H[XH_XY].dc = d;
+                H[XH_XY].env = rs ? lv * rs_lv : lv;
+                cf[CN_XL1] = cf[CN_XL2] = 0.0f;
+            }
+            float w = 6.2831853f * 2.2f * f * rr;
+            bn->xy_la = f < 87.3f ? w / (1.0f + w) : 0.0f;
+        }
     }
+    #undef XH_AGAIN
     nv->age += blk_s;
 }
-
-static inline __attribute__((always_inline)) void render_bank_e(NoteVoice *nv, uint32_t layers, BankEBlock *be,
-                                                                float *pl, float *pr) {
+static inline __attribute__((always_inline)) void render_bank_n(NoteVoice *nv, BankNBlock *bn, float *pl, float *pr) {
     float *cf = nv->cf;
+    XHead *H = g_xh[bn->ni];
     float l = 0.0f, r = 0.0f;
-    (void)layers;
-    for (int q = 0; q < be->nvl; q++) {                       /* (the voices on, as set up for the block: the same order) */
-        const uint32_t v = be->vl[q];
-        float p = cf[CE_PH + v] + be->inc[v]; if (p >= 1.0f) p -= 1.0f; cf[CE_PH + v] = p;
-        be->w[v] += be->dw[v]; be->amp[v] += be->damp[v];
-        if (v == VE_PWM) {                                     /* two saws, the second a width behind: a pulse */
-            float w = be->k[v]; be->k[v] += be->dk[v];
-            float p2 = p + w; if (p2 >= 1.0f) p2 -= 1.0f;
-            float y = be->amp[v] * 0.5f * (pb_saw(p, be->inc[v]) - pb_saw(p2, be->inc[v]));
-            l += y * g_pan_l[v]; r += y * g_pan_r[v];
-            continue;
-        }
-        if (v == VE_RING) {                                    /* the note times a sine 1.618 times as high (and a little of the note) */
-            float pm = cf[CE_LFO + v] + be->inc[v] * 1.618f; if (pm >= 1.0f) pm -= 1.0f; cf[CE_LFO + v] = pm;
-            float c = fast_sin(p);
-            float y = be->amp[v] * (0.85f * c * fast_sin(pm) + 0.22f * c);
-            l += y * g_pan_l[v]; r += y * g_pan_r[v];
-            continue;
-        }
-        if (v == VE_BELL) {                                    /* FM: a sine 3.5 times as high bends the note's phase */
-            float pm = cf[CE_LFO + v] + be->inc[v] * 3.5f; if (pm >= 1.0f) pm -= 1.0f; cf[CE_LFO + v] = pm;
-            float d = be->k[v]; be->k[v] += be->dk[v];
-            float ph = p + d * fast_sin(pm);
-            ph -= (float)(int)(ph + 2.0f) - 2.0f;           /* (back into 0..1) */
-            float y = be->amp[v] * fast_sin(ph);
-            l += y * g_pan_l[v]; r += y * g_pan_r[v];
-            continue;
-        }
-        if (v == VE_PLUCK) {                                   /* a saw with a click of noise, through a closing two-pole filter */
-            float c = be->k[v]; be->k[v] += be->dk[v];
-            float x = pb_saw(p, be->inc[v]);
-            if (nv->age < 0.012f) {                          /* the pick: a short burst of noise */
-                nv->lfsr ^= nv->lfsr << 13; nv->lfsr ^= nv->lfsr >> 17; nv->lfsr ^= nv->lfsr << 5;
-                x += 1.2f * ((float)(int32_t)nv->lfsr * (1.0f / 2147483648.0f));
+    for (int q = 0; q < bn->nvl; q++) {
+        const uint32_t v = bn->vl[q];
+        float y;
+        g_xy_frz = v == VN_STUTTER ? 0 : bn->frz;      /* (HOLD's freeze: XYLO's sounds, not BRRR...'s rolls) */
+        if (v == VN_MALLET) {
+            y = 0.9f * xh_xylo(&H[XH_MAL], bn->rx) + 0.7f * bn->mal_f * xh_flute(&H[XH_MALF], bn->rf[H[XH_MALF].z]);
+        } else if (v == VN_CHOIR) {
+            float s = xh_flute(&H[XH_CH0], bn->rq[0]) + 0.5f * xh_flute(&H[XH_CH1], bn->rq[1]) + 0.45f * xh_flute(&H[XH_CH2], bn->rq[2]);
+            float lp = cf[CN_QL] + (s - cf[CN_QL]) * 0.435f;               /* (dulled from 4 kHz) */
+            cf[CN_QL] = lp; y = lp * bn->rq_g * 0.7f;
+        } else if (v == VN_STUTTER) {                        /* each strike: from the start, its end faded in 64 samples */
+            float sc = cf[CN_SC];
+            if (cf[CN_SK] >= 0.0f && !bn->held && sc >= 64.0f) cf[CN_SK] = -1.0f;   /* (let go: the strike sounding rings on) */
+            if (sc <= 0.0f && cf[CN_SK] >= 0.0f) {
+                int k = (int)cf[CN_SK];
+                if (k >= 7) k = 0;                           /* (held: the roll again) */
+                xh_strike(&H[XH_ST], bn->xz);
+                float d = bn->st_d0; for (int j = 0; j < k; j++) d *= 0.8f;
+                sc = d; cf[CN_SL] = 0.9f - 0.05f * (float)k; cf[CN_SK] = (float)(k + 1);
             }
-            cf[CE_LFO + v] += c * (x - cf[CE_LFO + v]);
-            cf[CE_PK2] += c * (cf[CE_LFO + v] - cf[CE_PK2]);
-            float y = be->amp[v] * cf[CE_PK2];
-            l += y * g_pan_l[v]; r += y * g_pan_r[v];
-            continue;
-        }
-        if (v >= VE_FIRST_ADD) {
-            float y;
-            {                                                  /* 5TH+OCT: the note (a little), its fifth, its octave */
-                float p5 = cf[CE_LFO + v] + 1.5f * be->inc[v]; if (p5 >= 1.0f) p5 -= 1.0f; cf[CE_LFO + v] = p5;
-                float p8 = 2.0f * p; p8 -= (float)(int)p8;
-                y = 0.35f * fast_sin(p) + 0.75f * fast_sin(p5) + 0.65f * fast_sin(p8);
+            float g = cf[CN_SL];
+            if (cf[CN_SK] >= 0.0f) { sc -= 1.0f; if (sc < 64.0f) g *= sc > 0.0f ? sc * (1.0f / 64.0f) : 0.0f; }
+            cf[CN_SC] = sc;
+            y = g * xh_xylo(&H[XH_ST], bn->rx);
+        } else if (v == VN_REVERSE) {
+            y = 0.0f;
+            float p = cf[CN_RP];
+            if (p > 0.0f) {                                  /* backwards, a piece of 64 at a time */
+                const int zi = H[XH_RV].z;
+                int i = (int)p, c = i >> 6;
+                if ((float)c != cf[CN_RC]) { xr_load(bn->ni, zi, c); cf[CN_RC] = (float)c; }
+                int j = i - (c << 6);
+                float a = (float)g_xrb[bn->ni][j], b = (float)g_xrb[bn->ni][j + 1];
+                float fi = cf[CN_RF];                        /* (eased in over 6 ms) */
+                y = (a + (b - a) * (p - (float)i)) * (1.0f / 32767.0f) * XY_ZONE[zi].gain * fi * H[XH_RV].env;
+                if (fi < 1.0f) cf[CN_RF] = fi + 1.0f / 256.0f;
+                p -= bn->rx[zi];
+                if (p <= 0.0f) { p = 0.0f; cf[CN_RE] = cf[CN_TM] + bn->e8; }
+                cf[CN_RP] = p;
             }
-            if (g_om_rendering && cf[CE_F5R] < 1.0f) {        /* in OMNI: in over 3 ms - its three sines start
-                                                                mid-wave, and a chord change popped */
-                y *= cf[CE_F5R];
-                cf[CE_F5R] += 1.0f / 128.0f;
+            float e = xh_xylo(&H[XH_RV], bn->rx);           /* its echo, soft and dulled (2.5 kHz) */
+            float lp = cf[CN_RL] + (e - cf[CN_RL]) * 0.30f;
+            cf[CN_RL] = lp; y += 0.4f * lp;
+        } else if (v == VN_RING) {                           /* XYLO, and XYLO times the tone */
+            float ph = cf[CN_RG] + bn->rg_inc; if (ph >= 1.0f) ph -= 1.0f;
+            cf[CN_RG] = ph;
+            y = xh_xylo_k(&H[XH_RG], bn->rx, bn->rg_k) * (0.55f + 0.9f * fast_sin(ph));
+        } else if (v == VN_XYLO) {
+            y = xh_xylo(&H[XH_XY], bn->rx);
+            if (bn->xy_la > 0.0f) {
+                cf[CN_XL1] += (y - cf[CN_XL1]) * bn->xy_la; cf[CN_XL2] += (cf[CN_XL1] - cf[CN_XL2]) * bn->xy_la; y = cf[CN_XL2] * 1.08f;
             }
-            y *= be->amp[v];
-            l += y * g_pan_l[v]; r += y * g_pan_r[v];
-            continue;
+        } else if (v == VN_FDS) {
+            const float vi = bn->inc[v], p0 = cf[CN_PH + v];
+            float p = p0 + vi; if (p >= 1.0f) p -= (float)(int)p;
+            cf[CN_PH + v] = p;
+            y = fds_avg(p0, vi);
+            float lp = cf[CN_LP] + (y - cf[CN_LP]) * bn->lpa;
+            cf[CN_LP] = lp; y = lp;
+        } else {                                             /* DUTY: its recording's frames */
+            const float vi = bn->inc[v];
+            float p = cf[CN_PH + v] + vi;
+            int wrap = p >= 1.0f;
+            if (wrap) p -= (float)(int)p;
+            cf[CN_PH + v] = p;
+            if (bn->z[v]->hard) {
+                if (wrap && (int)cf[CN_HF + v] != bn->kf[v]) {
+                    cf[CN_HF + v] = (float)bn->kf[v];
+                    n_hard_frame(bn, v, bn->z[v], bn->kf[v]);
+                }
+                const int ns = bn->ne[v];
+                const float *ep = bn->ep[v], *el = bn->el[v];
+                y = el[ns - 1];
+                for (int s = 0; s < ns; s++) if (p >= ep[s]) y = el[s];
+                for (int s = 0; s < ns; s++) {
+                    float d = el[s] - el[s == 0 ? ns - 1 : s - 1];
+                    if (d == 0.0f) continue;
+                    float tt = p - ep[s]; if (tt < 0.0f) tt += 1.0f;
+                    if (tt < vi) { float u = tt / vi; y -= d * 0.5f * (u + u - u * u - 1.0f); }
+                    else if (tt > 1.0f - vi) { float u = (tt - 1.0f) / vi; y -= d * 0.5f * (u * u + u + u + 1.0f); }
+                }
+            } else {
+                float w = bn->w[v]; bn->w[v] = w + bn->dw[v];
+                y = (1.0f - w) * bn->ga[v] * n_cyc(bn->ca[v], p) + w * bn->gb[v] * n_cyc(bn->cb[v], p);
+            }
         }
-        if (v == VE_LUSH) {                                    /* three saws: in tune, 8 cents up (left), 8 down (right) */
-            float p2 = cf[CE_LFO + v] + be->inc[v] * 1.00463f; if (p2 >= 1.0f) p2 -= 1.0f; cf[CE_LFO + v] = p2;
-            float p3 = cf[CE_L3] + be->inc[v] * 0.99539f; if (p3 >= 1.0f) p3 -= 1.0f; cf[CE_L3] = p3;
-            const int16_t *A = be->fa[v];
-            float sz = be->sz[v];
-            float x1 = p * sz, x2 = p2 * sz, x3 = p3 * sz;
-            int i1 = (int)x1, i2 = (int)x2, i3 = (int)x3;
-            float y1 = (float)A[i1] + (x1 - (float)i1) * (float)(A[i1 + 1] - A[i1]);
-            float y2 = (float)A[i2] + (x2 - (float)i2) * (float)(A[i2 + 1] - A[i2]);
-            float y3 = (float)A[i3] + (x3 - (float)i3) * (float)(A[i3 + 1] - A[i3]);
-            float a = be->amp[v];
-            l += a * (0.6f * y1 + 0.85f * y2 + 0.3f * y3);
-            r += a * (0.6f * y1 + 0.3f * y2 + 0.85f * y3);
-            continue;
-        }
-        float x = p * be->sz[v];
-        int i = (int)x; float t = x - (float)i;
-        const int16_t *A = be->fa[v], *B = be->fb[v];
-        float a = (float)A[i] + t * (float)(A[i + 1] - A[i]);   /* the guard sample makes i + 1 safe */
-        float b = (float)B[i] + t * (float)(B[i + 1] - B[i]);
-        float y = be->amp[v] * (a + be->w[v] * (b - a));
+        y *= bn->g[v];
         l += y * g_pan_l[v]; r += y * g_pan_r[v];
     }
+    g_xy_frz = 0;
     *pl += l;
     *pr += r;
 }
@@ -10719,17 +15444,323 @@ static float note_norm(float w) {
 
 /* One note for a whole audio block: the per-sample work stays in one tight
  * loop (no call per sample), mixing into the block buffers */
+/* a SHAPES note's block (bl, br: added to): its voices, and the flute under them (with the organ's envelope, as on
+ * the other banks: its own, kept here, so the voices keep theirs); the note lasts while either sounds */
+static void shapes_render(NoteVoice *nv, uint32_t layers, int n, float atk_step, float dec_coeff, float *bl, float *br) {
+    ShNote *sn = &g_shn[nv - g_pool];
+    if (sn->t0 != nv->t0) { nv->env = 0.0f; nv->active = 0; nv->sustained = 0; nv->stage = 2; return; }
+    float menv = 0.0f;
+    if (layers & LAYER_MEL) {                        /* the flute: its envelope in nv while it plays, then put away */
+        if (sn->mfirst) { sn->menv = nv->env; sn->mstage = nv->stage; sn->mfirst = 0; }
+        if (sn->menv > 0.0f || sn->mstage == 0) {
+            nv->env = sn->menv; nv->stage = sn->mstage;
+            for (int i = 0; i < n; i++) note_mel_env(nv, LAYER_MEL, atk_step, dec_coeff, 0.0f, 0.0f, &bl[i], &br[i]);
+            sn->menv = nv->env; sn->mstage = nv->stage;
+        }
+        menv = sn->menv;
+    }
+    const float inc = (nv->is_midi ? g_midi_inc[nv->note_idx] : g_note_inc[nv->note_idx]) * nv->pmul * pb_of(nv->bank);
+    const int let_go = !nv->active && !nv->sustained;
+    const float lfo = fast_sin((float)(g_tick_ms % 100000u) * 0.0004f);   /* SOFT TRI's slow wobble (0.4 Hz) */
+    float lv = 0.0f;
+    int alive = 0;
+    for (int k = 0; k < sn->n; k++) {
+        ShSub *x = &sn->s[k];
+        if (x->stage == 4) continue;
+        if (let_go && x->stage != 3 && (x->stage != 0 || g_atk_slow)) sh_sub_release(x);   /* (a tap shorter than the attack: the attack
+                                                                                            first - but with ATTACK slow, let go from there) */
+        const ShapePatch *p = &SHAPE_P[x->v];
+        const float i1 = inc * x->im, i2 = inc * x->im2, g_out = sn->gain * g_note_out;
+        float ph = x->ph, ph2 = x->ph2, amp = x->amp, ic1 = x->ic1, ic2 = x->ic2, b0 = x->b0, b1 = x->b1, b2 = x->b2;
+        uint32_t nz = x->nz;
+        for (int b = 0; b < n && x->stage != 4; b += 16) {
+            int m = n - b < 16 ? n - b : 16;
+            /* the envelopes, as POLY5's */
+            if (x->stage == 0) { x->e += x->estep; if (x->e >= 1.0f) { x->e = 1.0f; x->stage = 1; } x->f = x->e; }
+            else if (x->stage == 1) {
+                if (x->dec != 0.0f) {
+                    x->e = x->sus + (x->e - x->sus) * x->dec;
+                    if (x->sus == 0.0f) { if (x->e < 0.00025f) { x->stage = 4; break; } }
+                    else if (x->e - x->sus < 0.00025f) { x->e = x->sus; x->stage = 2; }
+                } else { x->e *= 0.99881f; if (x->e <= 0.7f) { x->e = 0.7f; x->stage = 2; } }
+            } else if (x->stage == 3) { x->e *= x->rel; if (x->e * x->pk < 0.00001f) { x->stage = 4; break; } }
+            if (x->stage != 0) { x->f *= 0.99707f; if (x->f < 0.4f) x->f = 0.4f; }
+            /* the cutoff: its place, the wobble, the envelope opening it; then the filter's coefficients */
+            float oct = (float)p->cut * (402.0f / 4096.0f);
+            if (p->lfo) oct += lfo * (float)p->lfo * (102.0f * 8.0f / 32768.0f);
+            if (p->nzd) {                             /* the cutoff, now and then somewhere new */
+                if (x->shc <= 0) {
+                    uint32_t r = x->nz; r ^= r << 13; r ^= r >> 17; r ^= r << 5; x->nz = r;
+                    x->shv = (float)(int32_t)r * (1.0f / 2147483648.0f);
+                    float per = exp2f((46817.0f - 458.0f * (float)p->nzr) / 4096.0f);
+                    x->shc = (int16_t)(per < 1.0f ? 1.0f : (per > 30000.0f ? 30000.0f : per));
+                }
+                x->shc--;
+                oct += x->shv * (float)p->nzd * 0.0249f;
+            }
+            if (p->env && x->f > 0.0f) {
+                float q = (float)p->env * 0.009f * x->f * 256.0f;
+                int qi = (int)q; float qf = q - (float)qi;
+                if (qi > 256) { qi = 256; qf = 0.0f; }
+                oct += g_sh_l2[qi] + (g_sh_l2[qi + 1] - g_sh_l2[qi]) * qf;
+            }
+            float gi = oct * 64.0f;
+            if (gi < 0.0f) gi = 0.0f;
+            if (gi > 639.0f) gi = 639.0f;
+            int gn = (int)gi; float gf = gi - (float)gn;
+            float g = g_sh_gtab[gn] + (g_sh_gtab[gn + 1] - g_sh_gtab[gn]) * gf;
+            float a1 = 1.0f / (1.0f + g * (g + x->kq)), a2 = g * a1, a3 = g * a2;
+            float da = (x->pk * x->e - amp) * (1.0f / 16.0f);
+            float fmk = (0.26f + x->f * (float)p->env * 0.0282f) * 0.15915494f;   /* (in cycles) */
+            /* (each part over the 16 at once: the wave, its detuned copy, the noise, then the filter - the same
+             * sums, in the same order, as sample by sample; the FM-1 decides each part once, not 16 times) */
+            float ob[16];
+            switch (p->wave) {
+            case SW_SAW:
+                for (int i = 0; i < m; i++) { ob[i] = 2.0f * ph - 1.0f - sh_blep(ph, i1); ph += i1; if (ph >= 1.0f) ph -= 1.0f; }
+                break;
+            case SW_SQUARE:
+                for (int i = 0; i < m; i++) {
+                    float p2 = ph + 0.5f; if (p2 >= 1.0f) p2 -= 1.0f;
+                    ob[i] = (ph < 0.5f ? 1.0f : -1.0f) + sh_blep(ph, i1) - sh_blep(p2, i1);
+                    ph += i1; if (ph >= 1.0f) ph -= 1.0f;
+                }
+                break;
+            case SW_TRI:
+                for (int i = 0; i < m; i++) { ob[i] = 4.0f * (ph > 0.5f ? ph - 0.5f : 0.5f - ph) - 1.0f; ph += i1; if (ph >= 1.0f) ph -= 1.0f; }
+                break;
+            case SW_FM:
+                for (int i = 0; i < m; i++) {
+                    ob[i] = fast_sin(ph + 2.0f + fmk * fast_sin(ph2));
+                    ph += i1; if (ph >= 1.0f) ph -= 1.0f; ph2 += i2; if (ph2 >= 1.0f) ph2 -= 1.0f;
+                }
+                break;
+            case SW_METAL:
+                for (int i = 0; i < m; i++) {
+                    ob[i] = ((ph < 0.5f) != (ph2 < 0.5f)) ? 0.854f : -0.854f;
+                    ph += i1; if (ph >= 1.0f) ph -= 1.0f; ph2 += i2; if (ph2 >= 1.0f) ph2 -= 1.0f;
+                }
+                break;
+            default:
+                for (int i = 0; i < m; i++) { ob[i] = fast_sin(ph); ph += i1; if (ph >= 1.0f) ph -= 1.0f; }
+                break;
+            }
+            if (p->detune && p->wave <= SW_SINE) {       /* a second copy, a little off: half each */
+                switch (p->wave) {
+                case SW_SAW:
+                    for (int i = 0; i < m; i++) { float q = ph2; float s2 = 2.0f * q - 1.0f - sh_blep(q, i2);
+                        ob[i] = (ob[i] + s2) * 0.5f; ph2 += i2; if (ph2 >= 1.0f) ph2 -= 1.0f; }
+                    break;
+                case SW_SQUARE:
+                    for (int i = 0; i < m; i++) { float q = ph2, q2 = q + 0.5f; if (q2 >= 1.0f) q2 -= 1.0f;
+                        float s2 = (q < 0.5f ? 1.0f : -1.0f) + sh_blep(q, i2) - sh_blep(q2, i2);
+                        ob[i] = (ob[i] + s2) * 0.5f; ph2 += i2; if (ph2 >= 1.0f) ph2 -= 1.0f; }
+                    break;
+                case SW_TRI:
+                    for (int i = 0; i < m; i++) { float q = ph2; float s2 = 4.0f * (q > 0.5f ? q - 0.5f : 0.5f - q) - 1.0f;
+                        ob[i] = (ob[i] + s2) * 0.5f; ph2 += i2; if (ph2 >= 1.0f) ph2 -= 1.0f; }
+                    break;
+                default:
+                    for (int i = 0; i < m; i++) { float s2 = fast_sin(ph2);
+                        ob[i] = (ob[i] + s2) * 0.5f; ph2 += i2; if (ph2 >= 1.0f) ph2 -= 1.0f; }
+                    break;
+                }
+            }
+            if (p->noise) {                               /* pink noise (POLY5's three poles) */
+                for (int i = 0; i < m; i++) {
+                    nz ^= nz << 13; nz ^= nz >> 17; nz ^= nz << 5;
+                    float w = (float)(int32_t)nz * (1.0f / 2147483648.0f);
+                    b0 = b0 * 0.998f + w * 0.0986f; b1 = b1 * 0.963f + w * 0.2988f; b2 = b2 * 0.570f + w * 1.907f;
+                    ob[i] += (b0 + b1 + b2 + w * 0.18f) * 0.11f * (float)p->noise * 0.024f;
+                }
+            }
+            for (int i = 0; i < m; i++) {                 /* the lowpass, and the level */
+                float v3 = ob[i] - ic2, v1 = a1 * ic1 + a2 * v3, v2 = ic2 + a2 * ic1 + a3 * v3;
+                ic1 = 2.0f * v1 - ic1; ic2 = 2.0f * v2 - ic2;
+                amp += da;
+                float o = v2 * amp * g_out;
+                bl[b + i] += o; br[b + i] += o;
+            }
+        }
+        x->ph = ph; x->ph2 = ph2; x->amp = amp; x->ic1 = flush_denormal(ic1); x->ic2 = flush_denormal(ic2);
+        x->b0 = flush_denormal(b0); x->b1 = flush_denormal(b1); x->b2 = flush_denormal(b2); x->nz = nz;
+        if (x->stage != 4) { alive = 1; if (x->e > lv) lv = x->e; }
+    }
+    if (alive) lv = lv > 0.031f ? lv : 0.031f;
+    if (menv > lv) lv = menv;
+    if (lv > 0.0f) { nv->env = lv; nv->stage = let_go ? 2 : 1; }
+    else { nv->env = 0.0f; nv->stage = 2; nv->active = 0; nv->sustained = 0; }
+}
+/* HAMMOND: a note - the registration's table, PERC and the key click (kept apart from the organ's own code) */
+static __attribute__((noinline)) void hm_render(NoteVoice *nv, uint32_t layers, float inc, int n, float atk_step, float dec_coeff,
+                                                float *bl, float *br) {
+    float f = inc * (float)FM1_AUDIO_RATE; int b = 0;
+    while (b < HM_NB - 1 && f >= 130.81f * (float)(1 << b)) b++;
+    const float *tb = g_hm_tbl[g_hm_cur][b];
+    const uint32_t ly = layers & ~LAYER_MEL;   /* (no Mellotron on the HAMMOND) */
+    const float hinc = inc * 0.5f;
+    for (int i = 0; i < n; i++) {
+        float ph = nv->phase_hm + hinc; if (ph >= 1.0f) ph -= 1.0f; nv->phase_hm = ph;
+        float fi = ph * (float)HM_TN; int k = (int)fi;
+        float x = tb[k] + (tb[k + 1] - tb[k]) * (fi - (float)k);
+        if (nv->hm_pg > 1.0e-4f) {               /* PERC: the 2 2/3', struck and falling */
+            float pc = ph * 6.0f; pc -= (float)(int)pc;
+            x += HM_PERC * nv->hm_pg * fast_sin(pc);
+            nv->hm_pg *= g_hm_pdec;
+        }
+        if (nv->hm_ck > 0) {                     /* the key click */
+            g_hm_rng = g_hm_rng * 1664525u + 1013904223u;
+            x += HM_CLICK * (float)(int32_t)g_hm_rng * (1.0f / 2147483648.0f) * (float)nv->hm_ck * (1.0f / (float)HM_CK_LEN);
+            nv->hm_ck--;
+        }
+        x *= HM_LEVEL * 0.7071f;
+        note_mel_env(nv, ly, atk_step, dec_coeff, x, x, &bl[i], &br[i]);
+    }
+}
+static void ff_bus(const float *in_l, const float *in_r, float *out_l, float *out_r, int frames) {   /* (v375: the voices are
+                                                       in the tables now - the bus only its level) */
+    static float g = -1.0f;                    /* (AUTO LEVEL: eased across the block - ~30 ms to settle) */
+    float t = g_ff_auto;
+    if (g < 0.0f) g = t;
+    for (int i = 0; i < frames; i++) {
+        g += (t - g) * 0.0008f;
+        float y = 0.5f * (in_l[i] + in_r[i]) * FF_LEVEL * g; out_l[i] += y; out_r[i] += y;
+    }
+}
+/* FARFISA: a note - its three footages (16', 8', 4': its divider's octaves), the vibrato, its key contacts' click; on to
+ * the organ's bus (the voice tabs there: ff_bus) */
+#define FF_XFADE 132                         /* (3 ms) */
+static __attribute__((noinline)) void ff_render(NoteVoice *nv, uint32_t layers, float inc, int n, float atk_step, float dec_coeff,
+                                                float *bl, float *br) {
+    const uint32_t ly = layers & ~LAYER_MEL;
+    const float inv = 1.0f / (float)(n > 0 ? n : 1), dm = (g_ff_vm1 - g_ff_vm0) * inv;
+    float vm = g_ff_vm0;
+    float g16 = g_ff_f0[0], g8 = g_ff_f0[1], g4 = g_ff_f0[2], g23 = g_ff_f0[3];
+    const float d16 = (g_ff_f1[0] - g16) * inv, d8 = (g_ff_f1[1] - g8) * inv, d4 = (g_ff_f1[2] - g4) * inv, d23 = (g_ff_f1[3] - g23) * inv;
+    /* (the note's pitch, to the nearest semitone: each footage's table - 16' an octave down, 4' up, 2 2/3' a fifth and
+     * an octave up, as on the organ a tempered fifth with its own phase) */
+    float f = inc * (float)FM1_AUDIO_RATE;
+    int p8 = (int)floorf(69.0f + 12.0f * log2f((f > 1.0f ? f : 1.0f) / 440.0f) + 0.5f);
+    #define FF_TI(pp) ((pp) < FFP_LO ? 0 : ((pp) > FFP_LO + FFP_N - 1 ? FFP_N - 1 : (pp) - FFP_LO))
+    const int i16 = FF_TI(p8 - 12), i8 = FF_TI(p8), i4 = FF_TI(p8 + 12), i23 = FF_TI(p8 + 19);
+    /* (v391) the note moved to another semitone's tables (OMNI's chord sliding, GLIDE, a bend): the last ones fade out
+     * under the new over 3 ms - the two waveforms differ, and a straight swap clicked */
+    if (p8 < 1) p8 = 1;
+    if (p8 > 127) p8 = 127;
+    if (nv->ff_p8 == 0) nv->ff_p8 = (uint8_t)p8;
+    else if ((int)nv->ff_p8 != p8) { nv->ff_xp = nv->ff_p8; nv->ff_xn = FF_XFADE; nv->ff_p8 = (uint8_t)p8; }
+    const int xo = nv->ff_xn > 0, po = nv->ff_xp;
+    const int j16 = FF_TI(po - 12), j8 = FF_TI(po), j4 = FF_TI(po + 12), j23 = FF_TI(po + 19);
+    #undef FF_TI
+    const int8_t *u16 = &g_ffw[g_ffw_ofs[j16]], *u8 = &g_ffw[g_ffw_ofs[j8]], *u4 = &g_ffw[g_ffw_ofs[j4]], *u23 = &g_ffw[g_ffw_ofs[j23]];
+    const float m16 = (float)FFW_SZ(FFP_LO + j16), m8 = (float)FFW_SZ(FFP_LO + j8), m4 = (float)FFW_SZ(FFP_LO + j4), m23 = (float)FFW_SZ(FFP_LO + j23);
+    const float q16 = g_ffw_sc[j16], q8 = g_ffw_sc[j8], q4 = g_ffw_sc[j4], q23 = g_ffw_sc[j23];
+    const int8_t *t16 = &g_ffw[g_ffw_ofs[i16]], *t8 = &g_ffw[g_ffw_ofs[i8]], *t4 = &g_ffw[g_ffw_ofs[i4]], *t23 = &g_ffw[g_ffw_ofs[i23]];
+    const float n16 = (float)FFW_SZ(FFP_LO + i16), n8 = (float)FFW_SZ(FFP_LO + i8), n4 = (float)FFW_SZ(FFP_LO + i4), n23 = (float)FFW_SZ(FFP_LO + i23);
+    const float s16 = g_ffw_sc[i16], s8 = g_ffw_sc[i8], s4 = g_ffw_sc[i4], s23 = g_ffw_sc[i23];
+    const int on16 = g_ff_f0[0] > 0.0f || g_ff_f1[0] > 0.0f, on8 = g_ff_f0[1] > 0.0f || g_ff_f1[1] > 0.0f;
+    const int on4 = (g_ff_f0[2] > 0.0f || g_ff_f1[2] > 0.0f) && inc * 2.0f < 0.45f;
+    const int on23 = (g_ff_f0[3] > 0.0f || g_ff_f1[3] > 0.0f) && inc * 2.9966f < 0.45f;
+    const float hinc = inc * 0.5f, r23 = inc * 2.9966142f;
+    for (int i = 0; i < n; i++) {
+        float ph = nv->phase_hm + hinc * vm; if (ph >= 1.0f) ph -= 1.0f; nv->phase_hm = ph;
+        float x = 0.0f;
+        if (on16) { float fi = ph * n16; int k = (int)fi; x += g16 * s16 * ((float)t16[k] + (float)(t16[k + 1] - t16[k]) * (fi - (float)k)); }
+        if (on8) { float p = ph * 2.0f; p -= (float)(int)p; float fi = p * n8; int k = (int)fi; x += g8 * s8 * ((float)t8[k] + (float)(t8[k + 1] - t8[k]) * (fi - (float)k)); }
+        if (on4) { float p = ph * 4.0f; p -= (float)(int)p; float fi = p * n4; int k = (int)fi; x += g4 * s4 * ((float)t4[k] + (float)(t4[k + 1] - t4[k]) * (fi - (float)k)); }
+        if (on23) {
+            float q = nv->phase_f23 + r23 * vm; if (q >= 1.0f) q -= 1.0f; nv->phase_f23 = q;
+            float fi = q * n23; int k = (int)fi; x += g23 * s23 * ((float)t23[k] + (float)(t23[k + 1] - t23[k]) * (fi - (float)k));
+        }
+        if (xo && nv->ff_xn > 0) {                /* (the last semitone's tables, the same phases, fading out) */
+            float y = 0.0f;
+            if (on16) { float fi = ph * m16; int k = (int)fi; y += g16 * q16 * ((float)u16[k] + (float)(u16[k + 1] - u16[k]) * (fi - (float)k)); }
+            if (on8) { float p = ph * 2.0f; p -= (float)(int)p; float fi = p * m8; int k = (int)fi; y += g8 * q8 * ((float)u8[k] + (float)(u8[k + 1] - u8[k]) * (fi - (float)k)); }
+            if (on4) { float p = ph * 4.0f; p -= (float)(int)p; float fi = p * m4; int k = (int)fi; y += g4 * q4 * ((float)u4[k] + (float)(u4[k + 1] - u4[k]) * (fi - (float)k)); }
+            if (on23) { float fi = nv->phase_f23 * m23; int k = (int)fi; y += g23 * q23 * ((float)u23[k] + (float)(u23[k + 1] - u23[k]) * (fi - (float)k)); }
+            x += (y - x) * ((float)nv->ff_xn * (1.0f / (float)FF_XFADE));
+            nv->ff_xn--;
+        }
+        vm += dm;
+        g16 += d16; g8 += d8; g4 += d4; g23 += d23;
+        nv->hm_ck = 0;                           /* (no key click - the user's call) */
+        x *= 0.7071f;
+        if (nv->om_ff && nv->hm_pg < 1.0f) { x *= nv->hm_pg; nv->hm_pg += 1.0f / 88.0f; }   /* (OMNI: its 2 ms in) */
+        note_mel_env(nv, ly, atk_step, dec_coeff, x, x, &bl[i], &br[i]);
+    }
+}
+/* LESLIE: the HAMMOND's notes through a rotating speaker - below 800 Hz the drum (its level swinging as it turns), above
+ * it the horn (its level and, through a short wobbling delay, its pitch); the two mics half a turn apart. SLOW
+ * (chorale) and FAST (tremolo) speed up and slow down as the real rotors do - the horn in about half a second, the drum
+ * in a few. OFF: the dry organ (faded across in ~10 ms). The rotors' sines turn by a rotation each sample. */
+static __attribute__((noinline)) void leslie_run(const float *hm_l, const float *hm_r, float *blk_l, float *blk_r, int frames) {
+    static float les_buf[128], les_lp = 0.0f, les_hs = 0.83f, les_ds = 0.70f, les_ah = 0.0f, les_ad = 0.3f, les_mix = 1.0f;
+    static int les_w = 0;
+    const float sr = (float)FM1_AUDIO_RATE;
+    float ht = g_hm_les == 2 ? 6.70f : 0.83f, dt = g_hm_les == 2 ? 5.90f : 0.70f;
+    les_hs += (ht - les_hs) * (1.0f - expf(-(float)frames / (0.55f * sr)));
+    les_ds += (dt - les_ds) * (1.0f - expf(-(float)frames / (2.8f * sr)));
+    const float mt = g_hm_les ? 1.0f : 0.0f;
+    if (les_mix == mt && mt == 0.0f) {
+        for (int i = 0; i < frames; i++) { blk_l[i] += hm_l[i]; blk_r[i] += hm_r[i]; }
+        return;
+    }
+    const float hstep = les_hs / sr, dstep = les_ds / sr;
+    float sh, ch, sd, cd, hcr, hsr, dcr, dsr;
+    fast_sincos(les_ah, &sh, &ch); fast_sincos(les_ad, &sd, &cd);
+    fast_sincos(hstep, &hsr, &hcr); fast_sincos(dstep, &dsr, &dcr);
+    int w = les_w; float lp = les_lp, mix = les_mix;
+    for (int i = 0; i < frames; i++) {
+        float x = 0.5f * (hm_l[i] + hm_r[i]);
+        lp += 0.1077f * (x - lp);                       /* (the crossover, 800 Hz) */
+        les_buf[w] = x - lp;
+        float dl = 40.0f + 14.0f * sh, dr = 40.0f - 14.0f * sh;   /* (0.9 ms, +/- 0.3: the horn's pitch swing) */
+        float rl = (float)w - dl; if (rl < 0.0f) rl += 128.0f;
+        float rr = (float)w - dr; if (rr < 0.0f) rr += 128.0f;
+        int il = (int)rl, ir = (int)rr; float fl = rl - (float)il, fr = rr - (float)ir;
+        float hl = les_buf[il] + (les_buf[(il + 1) & 127] - les_buf[il]) * fl;
+        float hr = les_buf[ir] + (les_buf[(ir + 1) & 127] - les_buf[ir]) * fr;
+        float wl = hl * (1.0f + 0.5f * ch) + lp * (1.0f + 0.3f * cd);
+        float wr = hr * (1.0f - 0.5f * ch) + lp * (1.0f - 0.3f * cd);
+        mix += (mt - mix) * 0.0025f;
+        blk_l[i] += hm_l[i] + (wl - hm_l[i]) * mix;
+        blk_r[i] += hm_r[i] + (wr - hm_r[i]) * mix;
+        w = (w + 1) & 127;
+        float t = sh * hcr + ch * hsr; ch = ch * hcr - sh * hsr; sh = t;   /* (the horn turns) */
+        t = sd * dcr + cd * dsr; cd = cd * dcr - sd * dsr; sd = t;         /* (the drum turns) */
+    }
+    if (fabsf(mix - mt) < 1.0e-3f) mix = mt;
+    les_w = w; les_lp = lp; les_mix = mix;
+    les_ah += hstep * (float)frames; les_ah -= (float)(int)les_ah;
+    les_ad += dstep * (float)frames; les_ad -= (float)(int)les_ad;
+}
 static void render_note_block(NoteVoice *nv, uint32_t layers, const float *lfo, int n,
                               float atk_step, float dec_coeff, float *bl, float *br) {
-    float inc = nv->is_midi ? g_midi_inc[nv->note_idx] : g_note_inc[nv->note_idx];
+    if (nv->bank == BANK_SHAPES) { shapes_render(nv, layers, n, atk_step, dec_coeff, bl, br); return; }   /* SHAPES: its own voices */
+    if (g_bank == BANK_SHAPES) {                     /* on SHAPES, a note still sounding from another bank: as it was */
+        int keep = g_bank, b = (nv->bank >= 0 && (nv->bank < 5 || nv->bank == BANK_NES) && nv->bank != BANK_RHYTHM) ? nv->bank : 0;
+        uint32_t ly = g_mel_level > 0.005f ? LAYER_MEL : 0u;
+        for (uint32_t v = 0u; v < NUM_VOICES; v++) if (g_bank_voices[b][v]) ly |= LAYER_BIT(v);
+        g_bank = b;
+        render_note_block(nv, ly, lfo, n, atk_step, dec_coeff, bl, br);
+        g_bank = keep;
+        return;
+    }
+    float inc = (nv->is_midi ? g_midi_inc[nv->note_idx] : g_note_inc[nv->note_idx]) * nv->pmul * pb_of(nv->bank);   /* (pmul 1, no bend: exactly as it was) */
     float inc_v = inc * (1.0f + lfo[n / 2] * 0.0085f);   /* vibrato, per block */
-    if (g_bank == 4) {
-        static BankEBlock be;
-        uint32_t le = layers & ~LAYER_MEL;
-        bank_e_prepare(nv, le, inc, n, &be);
+    if (g_bank == BANK_NES) {
+        static BankNBlock bn;
+        uint32_t ln = layers & ~LAYER_MEL;
+        bank_n_prepare(nv, ln, inc, n, &bn);
         for (int i = 0; i < n; i++) {
             float l = 0.0f, r = 0.0f;
-            if (le) render_bank_e(nv, le, &be, &l, &r);
+            if (ln) {
+                render_bank_n(nv, &bn, &l, &r);
+                /* (its envelope is in its frames: the organ's dip from full to 68% while held taken off - held, it
+                 * stays at 68%; the attack and the release as ever) */
+                float k = (nv->stage == 1 && (nv->active || nv->sustained) && nv->env > 0.68f) ? 0.68f / nv->env : 1.0f;
+                l *= k; r *= k;
+            }
             note_mel_env(nv, layers, atk_step, dec_coeff, l, r, &bl[i], &br[i]);
         }
         return;
@@ -10763,6 +15794,36 @@ static void render_note_block(NoteVoice *nv, uint32_t layers, const float *lfo, 
             render_note_b(nv, layers, lfo[i], &bb, atk_step, dec_coeff, &bl[i], &br[i]);
         }
         return;
+    }
+    if ((g_hm || nv->om_ff) && (layers & 0xFFu)) {   /* HAMMOND (and the FARFISA; OMNI's FARFISA too) */
+        if (g_org || nv->om_ff) ff_render(nv, layers, inc, n, atk_step, dec_coeff, bl, br);
+        else hm_render(nv, layers, inc, n, atk_step, dec_coeff, bl, br);
+        return;
+    }
+    {   /* VIBES lit or put out under this note: it fades in (vh_g from 0) or out (vh_fo: still drawn till silent) */
+        const int8_t von = (layers & LAYER_BIT(VOICE_VIBES)) ? 1 : 0;
+        if (nv->vh_fo && nv->vh_g <= 0.0f) nv->vh_fo = 0;
+        if (nv->vh_was >= 0 && von != nv->vh_was) {
+            if (von) { if (!nv->vh_fo) nv->vh_g = 0.0f; nv->vh_fo = 0; } else nv->vh_fo = 1;
+        }
+        nv->vh_was = von;
+        if (nv->vh_fo) layers |= LAYER_BIT(VOICE_VIBES);
+        if (nv->vh_fo || nv->vh_g < 1.0f) layers |= LAYER_VHF;
+        if (nv->fl_dph != 0.0f) layers |= LAYER_FLD;
+        if (layers & LAYER_BIT(VOICE_REED)) {       /* REED's table: the octave this pitch is in */
+            float f = inc * (float)FM1_AUDIO_RATE; int b = 0;
+            while (b < RD_NB - 1 && f >= g_rd_ft[b]) b++;
+            nv->rd_tb = g_rd_tbl[b];
+        }
+        if (layers & LAYER_BIT(VOICE_VIBES)) {      /* its table: middle C's tone at middle C and below; going up, a step
+                                                       nearer high C's every 3 semitones; past F#5, high C's first 8 */
+            if (inc >= 0.017f) nv->vh_tb = g_vh_tbl8;
+            else {
+                float k = (inc - VH_INC_MID) * (4.0f / (VH_INC_HI - VH_INC_MID)) + 0.5f;
+                int ki = k < 1.0f ? 0 : (k >= 4.0f ? 4 : (int)k);
+                nv->vh_tb = ki ? g_vh_tk[ki - 1] : g_vh_tbl;
+            }
+        }
     }
     RotOsc om, ov, ob;
     if (layers & LAYERS_MAIN) rot_init(&om, nv->phase, inc);
@@ -10800,7 +15861,7 @@ static inline __attribute__((always_inline)) float smooth_limit(float x) {
 }
 
 /* ---------------- Remembering settings (flash store) ----------------
- * Every bank's voice buttons (it always starts on bank A),
+ * Every bank's voice buttons (it starts on the bank you were on),
  * the Mellotron flute, the colours and the sequencer pattern are kept in
  * one store slot, so they come back after power-off. A save stops the sound
  * for ~40-50 ms, so it only happens from loop(), 1.5 s after a change
@@ -10817,7 +15878,7 @@ typedef struct {
     float rev_mix, rev_decay, dly_mix, dly_time, dly_fb;
     float attack, decay, filter, mel_level, mel_last;
     uint8_t main_theme, btn_theme, seq_len, pad1;
-    uint8_t seq[SEQ_STEPS][4];
+    uint8_t seq[SEQ_HALF][4];                 /* (steps 33-64: slot 6) */
     int32_t seq_bpm;
     float seq_gate, seq_swing;
     /* added later (older saves end here) */
@@ -10835,12 +15896,24 @@ typedef struct {
     /* and again: OMNI (its four buttons, the bank slot's bank, the chord type, K2 to K4) */
     uint8_t om_on[4], om_bsel, om_type, om_sus, om_chord, om_flt, pad7[3];
     /* and again: each sequencer note's length (ticks, 0: the gate) */
-    uint16_t seq_nlen[SEQ_STEPS][4];
+    uint16_t seq_nlen[SEQ_HALF][4];
     /* and again: which patterns are on (the others: in slots 1 to 3) */
     uint8_t seq_pat, dseq_pat, pad8[2];
     /* and again: OMNI's MIDI OUT (NOTES or KEYS; its parts' channels) */
     uint8_t mo_om_keys, mo_om_ch[3];
+    /* and again: the HAMMOND - its buttons lit, LESLIE (0x80 | it: saved), its WARMTH and WARMTH's last amount */
+    uint8_t hm_lit, hm_les, hm_warm, hm_warm_last;
+    /* and again (v372): the FARFISA - its buttons lit, 0x80 | the organ hold EDIT gives (bit 0) | HEAVY (bit 1); CRUSH's
+     * amount and its last */
+    uint8_t ff_lit, ff_flags, crush, crush_last;
+    /* and again (v375): the FARFISA's preset (0: none, else 1 + it) and its 2 2/3' (bit 0) and BOOSTER (bits 1-2) */
+    uint8_t ff_pre, ff_x, pad9[2];
 } SavedState;
+#define STORE_FF_SIZE ((int)__builtin_offsetof(SavedState, ff_lit))
+#define STORE_FF_OLD ((STORE_FF_SIZE + 3) & ~3)   /* (v371's saves: their size, padded to 4) */
+#define STORE_FF2_SIZE ((int)__builtin_offsetof(SavedState, ff_pre))
+#define STORE_FF2_OLD ((STORE_FF2_SIZE + 3) & ~3)  /* (v372-v374's saves) */
+#define STORE_HM_SIZE ((int)__builtin_offsetof(SavedState, hm_lit))
 #define STORE_PP_SIZE ((int)__builtin_offsetof(SavedState, om_on))
 #define STORE_OM_SIZE ((int)__builtin_offsetof(SavedState, seq_nlen))
 #define STORE_LEN_SIZE ((int)__builtin_offsetof(SavedState, seq_pat))
@@ -10851,24 +15924,55 @@ typedef struct {
 #define STORE_OLD_SIZE ((int)__builtin_offsetof(SavedState, dseq))
 #define STORE_MID_SIZE ((int)__builtin_offsetof(SavedState, midi_multi))
 static SavedState g_saved;                    /* what is in the store now */
+static struct { uint8_t n[SEQ_HALF][4]; uint16_t l[SEQ_HALF][4]; } g_seq_livex;   /* the one on: steps 33-64 (slot 6) */
 static int g_saved_ok = 0;
 static uint32_t g_store_changed_ms = 0u, g_store_quiet_ms = 0u;
 static int g_store_pending = 0;
 
+/* POCKET into its old places: pp_mode 0x80 | the old voices lit (before: a mode, 0..6); pp_wave[0] 0x80 (this layout),
+ * pp_wave[1] the voices lit (all eight) */
+static void pk_store(SavedState *st) {
+    st->pp_mode = (uint8_t)(0x80u | (g_pk_lit & 0x1Fu)); st->pp_vol = (uint8_t)(g_pp_vol * 255.0f + 0.5f);
+    for (int i = 0; i < 7; i++) { st->pp_wave[i] = 0u; st->pp_p1[i] = 0u; st->pp_p2[i] = 0u; }
+    st->pp_wave[0] = 0x80u; st->pp_wave[1] = g_pk_lit;
+    st->pp_p1[1] = (uint8_t)(g_vib * 255.0f + 0.5f); st->pp_p2[1] = (uint8_t)(g_vib_rate * 255.0f + 0.5f);   /* VIBRATO */
+    st->pp_p1[2] = (uint8_t)(g_vib_last * 255.0f + 0.5f);
+    st->pp_p2[3] = (uint8_t)((1.0f - g_pk_flt) * 255.0f + 0.5f);   /* POCKET's FLT: how far closed (0 open) */
+}
 static void store_snapshot(SavedState *st) {
     uint8_t *b = (uint8_t *)st;
     for (uint32_t i = 0u; i < sizeof *st; i++) b[i] = 0u;
     st->magic = STORE_MAGIC; st->ver = STORE_VER;
-    st->bank = (int8_t)g_bank;
+    st->bank = (int8_t)(g_bank == BANK_RHYTHM ? g_snd_bank : g_bank);   /* (the RHYTHM bank: the sound under it) */
     for (int k = 0; k < 5; k++)
         for (uint32_t v = 0u; v < NUM_VOICES; v++)
-            st->voices[k][v] = (int8_t)(k == BANK_RHYTHM ? 0 : (k == (g_bank == BANK_RHYTHM ? g_snd_bank : g_bank) ? g_voice_on[v] : g_bank_voices[k][v]));
+            st->voices[k][v] = (int8_t)(k == BANK_RHYTHM ? 0 : (k == 0 && g_hm) ? g_hm_save_a[v] : (k == (g_bank == BANK_RHYTHM ? g_snd_bank : g_bank) ? g_voice_on[v] : g_bank_voices[k][v]));
     /* reverb, delay, attack, decay and filter always start where they come: not saved */
     st->mel_level = g_mel_level; st->mel_last = g_mel_last;
     st->main_theme = (uint8_t)g_main_theme; st->btn_theme = (uint8_t)g_btn_theme;
     st->seq_len = (uint8_t)g_seq_len;
-    for (int i = 0; i < SEQ_STEPS; i++) for (int k = 0; k < 4; k++) { st->seq[i][k] = g_seq[i][k]; st->seq_nlen[i][k] = g_seq_nlen[i][k]; }
-    st->seq_pat = (uint8_t)g_seq_pat; st->dseq_pat = (uint8_t)g_dseq_pat; st->pad8[0] = st->pad8[1] = 0u;
+    for (int i = 0; i < SEQ_HALF; i++) for (int k = 0; k < 4; k++) { st->seq[i][k] = g_seq[i][k]; st->seq_nlen[i][k] = g_seq_nlen[i][k]; }
+    st->seq_pat = (uint8_t)g_seq_pat; st->dseq_pat = (uint8_t)g_dseq_pat; st->pad8[0] = 0u; st->pad8[1] = (uint8_t)(g_met_on | (g_play_together << 1));   /* (bit 0 METRONOME, bit 1 PLAY MODE TOGETHER) */
+    {   /* NES: its voices lit (0: as at first) */
+        const int *nvo = g_bank == BANK_NES ? g_voice_on : g_bank_voices[BANK_NES];
+        uint8_t mk = 0u;
+        for (uint32_t v = 0u; v < NUM_VOICES; v++) if (nvo[v]) mk |= (uint8_t)(1u << v);
+        st->pad8[0] = mk;
+    }
+    {   /* the HAMMOND (in it now: the live ones) */
+        const int in_hm = g_hm, on0 = (g_bank == 0 || (g_bank == BANK_RHYTHM && g_snd_bank == 0));
+        const int *live = on0 ? g_voice_on : g_bank_voices[0];
+        const int *hl = (in_hm && !g_org) ? live : g_hm_lit, *fl = (in_hm && g_org) ? live : g_ff_lit;
+        uint8_t mk = 0u, fk = 0u;
+        for (int v = 0; v < 8; v++) { if (hl[v]) mk |= (uint8_t)(1u << v); if (fl[v]) fk |= (uint8_t)(1u << v); }
+        st->ff_lit = fk; st->ff_flags = (uint8_t)(0x80u | (uint8_t)(g_orgs_last == 1) | (uint8_t)((g_orgs_last == 2) << 4) | (uint8_t)(g_ff_deep << 1) | (uint8_t)(g_ff_fast << 2) | 0x08u);   /* (bit 3: v382's layout) */
+        st->crush = 0u; st->crush_last = 0u;   /* (v372-v377's one knob: no more) */
+        st->ff_pre = (uint8_t)(g_ff_pre + 1); st->ff_x = (uint8_t)(!!fl[3] | (g_ff_boost << 1) | 0x80u);
+        st->pad9[0] = (uint8_t)(g_cr_b | (g_cr_r << 4)); st->pad9[1] = (uint8_t)(g_cr_bl | (g_cr_rl << 4));   /* (v378: CRUSH's steps) */
+        st->hm_lit = mk; st->hm_les = (uint8_t)(0x80u | (uint8_t)g_hm_les);
+        float hw = in_hm ? g_warm : g_hm_warm, hwl = in_hm ? g_warm_last : g_hm_warm_last;
+        st->hm_warm = (uint8_t)(hw * 255.0f + 0.5f); st->hm_warm_last = (uint8_t)(hwl * 255.0f + 0.5f);
+    }
     st->mo_om_keys = (uint8_t)g_mo_om_keys;
     for (int k = 0; k < 3; k++) st->mo_om_ch[k] = (uint8_t)g_mo_om_ch[k];
     for (int i = 0; i < DSEQ_STEPS; i++) st->dseq[i] = g_dseq[i];
@@ -10877,12 +15981,13 @@ static void store_snapshot(SavedState *st) {
     for (int k = 0; k < 5; k++) st->bank_ch[k] = g_bank_ch[k];
     st->mo_keys = (uint8_t)g_mo_keys; st->mo_seq = (uint8_t)g_mo_seq;
     st->mo_drums = (uint8_t)g_mo_drums; st->mo_clock = (uint8_t)g_mo_clock;
-    st->usb_split = (uint8_t)g_usb_split; st->pad5[0] = st->pad5[1] = st->pad5[2] = 0u;
-    st->pp_mode = (uint8_t)g_pp_mode; st->pp_vol = (uint8_t)(g_pp_vol * 255.0f + 0.5f);
-    for (int i = 0; i < 7; i++) {
-        st->pp_wave[i] = g_pp_wave[i];
-        st->pp_p1[i] = (uint8_t)(g_pp_p1[i] * 255.0f + 0.5f); st->pp_p2[i] = (uint8_t)(g_pp_p2[i] * 255.0f + 0.5f);
-    }
+    st->usb_split = (uint8_t)g_usb_split;
+    st->pad5[0] = (uint8_t)(g_arp_mode | (g_arp_last << 4));   /* the ARP: its mode (and the last one on), */
+    st->pad5[1] = (uint8_t)(g_arp_rate | ((g_arp_oct - 1) << 4));   /* rate and octaves, */
+    st->pad5[2] = (uint8_t)(0x80u | (uint8_t)(g_arp_gate * 100.0f + 0.5f));   /* gate (0: never saved; 0x80: OCT ARP gone) */
+    st->pad2[0] = (uint8_t)(g_arp_glide * 100.0f + 0.5f);         /* and GLIDE's time */
+    st->pad2[1] = (uint8_t)(g_arp_vib * 100.0f + 0.5f);           /* and VIB */
+    pk_store(st);
     st->pad6[0] = 0xA5u;
     st->pad6[1] = (uint8_t)(1.5f + g_beat_vol * 254.0f);    /* the drums' VOL and TONE (0: never saved) */
     st->pad6[2] = (uint8_t)(1.5f + g_beat_tone * 254.0f);
@@ -10892,6 +15997,14 @@ static void store_snapshot(SavedState *st) {
     st->om_sus = (uint8_t)(g_om_sus * 255.0f + 0.5f); st->om_chord = (uint8_t)(g_om_chord * 255.0f + 0.5f);
     st->om_flt = (uint8_t)(g_om_flt * 255.0f + 0.5f);
     st->pad7[0] = 0xA5u;                         /* (an OMNI block was saved) */
+    {                                            /* SHAPES: its lit voices (pad7[1]; 0: all) and its mode (pad7[2]: mode + 1) */
+        int sb = (g_bank == BANK_RHYTHM) ? g_snd_bank : g_bank;
+        const int *sv = sb == BANK_SHAPES ? g_voice_on : g_bank_voices[BANK_SHAPES];
+        uint8_t mk = 0u;
+        for (uint32_t v = 0u; v < NUM_VOICES; v++) if (sv[v]) mk |= (uint8_t)(1u << v);
+        st->pad7[1] = mk;
+        st->pad7[2] = (uint8_t)(g_sh_mode + 1);
+    }
 }
 
 static float store_unit(float x, float dflt) { return (x >= 0.0f && x <= 1.0f) ? x : dflt; }
@@ -10916,20 +16029,18 @@ static void store_load(void) {
     }
     if (got == STORE_OLD_SIZE || got == STORE_MID_SIZE || got == STORE_GLOB_SIZE || got == STORE_MO_SIZE ||
         got == STORE_SPLIT_SIZE) {                                      /* ... or before POCKET: its defaults */
-        st.pp_mode = (uint8_t)g_pp_mode; st.pp_vol = (uint8_t)(g_pp_vol * 255.0f + 0.5f);
-        for (int i = 0; i < 7; i++) {
-            st.pp_wave[i] = g_pp_wave[i];
-            st.pp_p1[i] = (uint8_t)(g_pp_p1[i] * 255.0f + 0.5f); st.pp_p2[i] = (uint8_t)(g_pp_p2[i] * 255.0f + 0.5f);
-        }
-    } else if (got != (int)sizeof st && got != STORE_PAT_SIZE && got != STORE_LEN_SIZE && got != STORE_OM_SIZE && got != STORE_PP_SIZE) return;
+        pk_store(&st);
+    } else if (got != (int)sizeof st && got != STORE_FF2_SIZE && got != STORE_FF2_OLD && got != STORE_FF_SIZE && got != STORE_FF_OLD && got != STORE_HM_SIZE && got != STORE_PAT_SIZE && got != STORE_LEN_SIZE && got != STORE_OM_SIZE && got != STORE_PP_SIZE) return;
     if (got < STORE_PAT_SIZE) { st.seq_pat = 0u; st.dseq_pat = 0u; }   /* (from before the patterns: the first) */
-    if (got < (int)sizeof st) { st.mo_om_keys = 0u; st.mo_om_ch[0] = st.mo_om_ch[1] = st.mo_om_ch[2] = 1u; }   /* (NOTES, channel 1) */
+    if (got < (int)sizeof st) { st.ff_pre = 0u; st.ff_x = 0u; }   /* (from before the FARFISA's presets) */
+    if (got < STORE_FF2_SIZE) { st.ff_lit = 0u; st.ff_flags = 0u; st.crush = 0u; st.crush_last = 0u; }   /* (from before the FARFISA) */
+    if (got < STORE_FF_SIZE) { st.hm_lit = 0u; st.hm_les = 0u; st.hm_warm = 0u; st.hm_warm_last = 0u; }   /* (from before the HAMMOND) */
+    if (got < STORE_HM_SIZE) { st.mo_om_keys = 0u; st.mo_om_ch[0] = st.mo_om_ch[1] = st.mo_om_ch[2] = 1u; }   /* (NOTES, channel 1) */
     if (got < STORE_OM_SIZE) st.pad7[0] = 0u;       /* (from before OMNI was saved: its defaults) */
     if (got < STORE_LEN_SIZE)                       /* (from before the notes' lengths: the gate) */
-        for (int i = 0; i < SEQ_STEPS; i++) for (int k = 0; k < 4; k++) st.seq_nlen[i][k] = 0u;
+        for (int i = 0; i < SEQ_HALF; i++) for (int k = 0; k < 4; k++) st.seq_nlen[i][k] = 0u;
     if (st.magic != STORE_MAGIC || st.ver != STORE_VER) return;
-    /* it always starts on the Lowrey bank (bank A); every bank keeps the
-     * voice buttons you left on */
+    /* every bank keeps the voice buttons you left on (and it starts on the bank you were on: below) */
     for (int k = 0; k < 5; k++)
         for (uint32_t v = 0u; v < NUM_VOICES; v++) g_bank_voices[k][v] = st.voices[k][v] ? 1 : 0;
     for (uint32_t v = 0u; v < NUM_VOICES; v++) g_voice_on[v] = g_bank_voices[0][v];
@@ -10940,9 +16051,19 @@ static void store_load(void) {
     if (st.btn_theme < NUM_THEMES) g_btn_theme = st.btn_theme;
     apply_themes();
     if (st.seq_len >= 1u && st.seq_len <= SEQ_STEPS) g_seq_len = st.seq_len;
-    for (int i = 0; i < SEQ_STEPS; i++) for (int k = 0; k < 4; k++) {
+    for (int i = 0; i < SEQ_HALF; i++) for (int k = 0; k < 4; k++) {
         g_seq[i][k] = st.seq[i][k] <= 127u ? st.seq[i][k] : 0u;
         g_seq_nlen[i][k] = st.seq_nlen[i][k] <= 24u * SEQ_STEPS ? st.seq_nlen[i][k] : 0u;
+    }
+    /* steps 33-64 (slot 6; none in a save from before them: empty) */
+    if (fm1_store_load(STORE_SLOT + 6u, &g_seq_livex, sizeof g_seq_livex) == (int)sizeof g_seq_livex) {
+        for (int i = 0; i < SEQ_HALF; i++) for (int k = 0; k < 4; k++) {
+            g_seq[SEQ_HALF + i][k] = g_seq_livex.n[i][k] <= 127u ? g_seq_livex.n[i][k] : 0u;
+            g_seq_nlen[SEQ_HALF + i][k] = g_seq_livex.l[i][k] <= 24u * SEQ_STEPS ? g_seq_livex.l[i][k] : 0u;
+        }
+    } else {                                       /* (a save from before 64 steps: 33-64 empty, a length past 32 can't be) */
+        for (int i = SEQ_HALF; i < SEQ_STEPS; i++) for (int k = 0; k < 4; k++) { g_seq[i][k] = 0u; g_seq_nlen[i][k] = 0u; }
+        if (g_seq_len > SEQ_HALF) g_seq_len = 16;
     }
     if (st.seq_bpm >= 40 && st.seq_bpm <= 300) g_seq_bpm = st.seq_bpm;
     g_seq_gate = (st.seq_gate >= 0.1f && st.seq_gate <= 1.0f) ? st.seq_gate : g_seq_gate;
@@ -10954,21 +16075,45 @@ static void store_load(void) {
     g_mo_keys = st.mo_keys ? 1 : 0; g_mo_seq = st.mo_seq ? 1 : 0;
     g_mo_drums = st.mo_drums ? 1 : 0; g_mo_clock = st.mo_clock ? 1 : 0;
     g_usb_split = 0;                     /* SPLIT always starts off at power-on */
-    if (st.pp_mode < PP_MODES) g_pp_mode = st.pp_mode;
-    int plain_era = (st.pad6[0] == 0xA5u);  /* saved since PLAIN took Mono FM's place */
+    if (st.pad5[2]) {                    /* the ARP as you left it (pad5[2] 0: from before it) */
+        int m = st.pad5[0] & 15, l = st.pad5[0] >> 4, r = st.pad5[1] & 15, o = (st.pad5[1] >> 4) + 1;
+        if (!(st.pad5[2] & 0x80u)) {     /* (saved while OCT ARP (5) was one: it is UP now, the rest one down) */
+            m = m == 5 ? ARP_UP : (m > 5 ? m - 1 : m);
+            l = l == 5 ? ARP_UP : (l > 5 ? l - 1 : l);
+        }
+        g_arp_mode = m < ARP_MODES ? m : ARP_OFF;
+        g_arp_last = (l > ARP_OFF && l < ARP_MODES) ? l : ARP_UP;
+        g_arp_rate = r < ARP_RATES ? r : 3;
+        g_arp_oct = (o >= 1 && o <= 4) ? o : 1;
+        float gt = (float)(st.pad5[2] & 0x7Fu) * 0.01f;
+        g_arp_gate = gt < 0.1f ? 0.1f : (gt > 1.0f ? 1.0f : gt);
+        g_arp_glide = clamp01((float)st.pad2[0] * 0.01f);
+        g_arp_vib = clamp01((float)st.pad2[1] * 0.01f);
+    }
+    if ((st.pp_mode & 0x80u) && (st.pp_wave[0] & 0x80u)) {   /* POCKET as you left it (and VIBRATO) */
+        g_pk_lit = st.pp_wave[1];
+        g_vib = (float)st.pp_p1[1] / 255.0f; g_vib_rate = (float)st.pp_p2[1] / 255.0f;
+        if (st.pp_p1[2]) g_vib_last = (float)st.pp_p1[2] / 255.0f;
+        g_pk_flt = 1.0f - (float)st.pp_p2[3] / 255.0f;
+    } else if (st.pp_mode & 0x80u) {            /* saved before 5TH+OCT, LUSH and FOLDS: its waves (XYLO's gone to SAMPLES) */
+        g_pk_lit = st.pp_mode & 0x1Fu;
+    } else if (st.pp_mode < 7u) {               /* saved with its old modes: the wave it played (FM ARP: FM) */
+        int m = st.pp_mode, w = st.pp_wave[m] & 3u;
+        g_pk_lit = (uint8_t)(1u << (m == 5 ? PK_FM : w));
+    }
     if (st.pad6[1]) g_beat_vol = clamp01((float)(st.pad6[1] - 1u) / 254.0f);
     if (st.pad6[2]) g_beat_tone = clamp01((float)(st.pad6[2] - 1u) / 254.0f);
     g_pp_vol = (float)st.pp_vol / 255.0f;
-    for (int i = 0; i < 7; i++) {
-        g_pp_wave[i] = (uint8_t)(st.pp_wave[i] & 3u);
-        if (pp_is_fm(i)) g_pp_wave[i] &= 1u;
-        g_pp_p1[i] = (float)st.pp_p1[i] / 255.0f; g_pp_p2[i] = (float)st.pp_p2[i] / 255.0f;
-    }
-    if (!plain_era) { g_pp_p1[PP_PLAIN] = 0.0f; g_pp_p2[PP_PLAIN] = 0.8f; g_pp_wave[PP_PLAIN] = 1u; }   /* Mono FM's old knobs don't carry over */
     for (int k = 0; k < 5; k++) if (st.bank_ch[k] >= 0 && st.bank_ch[k] <= 16) g_bank_ch[k] = st.bank_ch[k];
+    g_bank_ch[4] = 0;                            /* (WAVES' channel: gone with it) */
+    if (st.pad7[0] == 0xA5u) {                      /* SHAPES as you left it (0: from before SHAPES: all lit, ROBIN) */
+        uint8_t mk = st.pad7[1] ? st.pad7[1] : 0xFFu;
+        for (uint32_t v = 0u; v < NUM_VOICES; v++) g_bank_voices[BANK_SHAPES][v] = (mk >> v) & 1u;
+        g_sh_mode = (st.pad7[2] >= 1u && st.pad7[2] <= SH_MODES) ? st.pad7[2] - 1 : SH_ROBIN;
+    }
     if (st.pad7[0] == 0xA5u) {                      /* OMNI as you left it */
         for (int i = 0; i < 4; i++) g_om_on[i] = st.om_on[i] ? 1 : 0;
-        if (st.om_bsel < OM_BSEL_N) g_om_bsel = st.om_bsel;
+        if (st.om_bsel <= 4u || st.om_bsel == BANK_SHAPES || st.om_bsel == BANK_NES) g_om_bsel = st.om_bsel;   /* (4: was WAVES, now FARFISA) */
         if (st.om_type < OM_NTYPES) g_om_type = st.om_type;
         g_om_sus = (float)st.om_sus / 255.0f; g_om_chord = (float)st.om_chord / 255.0f; g_om_flt = (float)st.om_flt / 255.0f;
     }
@@ -10979,14 +16124,64 @@ static void store_load(void) {
             for (int p = 0; p < 8; p++) { uint8_t *d = (uint8_t *)&g_seq_bank[p]; for (uint32_t i = 0; i < sizeof(SeqPat); i++) d[i] = 0u; g_seq_bank[p].len = 16u; g_seq_bank[p].gate = 50u; }
         if (fm1_store_load(STORE_SLOT + 2u, &g_seq_bank[8], 8u * sizeof(SeqPat)) != (int)(8 * sizeof(SeqPat)))
             for (int p = 8; p < 16; p++) { uint8_t *d = (uint8_t *)&g_seq_bank[p]; for (uint32_t i = 0; i < sizeof(SeqPat); i++) d[i] = 0u; g_seq_bank[p].len = 16u; g_seq_bank[p].gate = 50u; }
-        if (fm1_store_load(STORE_SLOT + 3u, g_dseq_bank, sizeof g_dseq_bank) != (int)sizeof g_dseq_bank)
-            for (int p = 0; p < DSEQ_PATS; p++) { for (int i = 0; i < DSEQ_STEPS; i++) g_dseq_bank[p].s[i] = 0u; g_dseq_bank[p].len = 16u; }
+        if (fm1_store_load(STORE_SLOT + 3u, g_dseq_bank, 16u * sizeof(DseqPat)) != (int)(16 * sizeof(DseqPat)))
+            for (int p = 0; p < 16; p++) { for (int i = 0; i < DSEQ_STEPS; i++) g_dseq_bank[p].s[i] = 0u; g_dseq_bank[p].len = 16u; }
+        /* the patterns' steps 33-64 (slots 4 and 5; a save from before them: empty, and lengths past 32 back to 16) */
+        for (int h = 0; h < 2; h++)
+            if (fm1_store_load(STORE_SLOT + 4u + (uint32_t)h, &g_seq_bankx[8 * h], 8u * sizeof(SeqPatX)) != (int)(8 * sizeof(SeqPatX))) {
+                uint8_t *d = (uint8_t *)&g_seq_bankx[8 * h];
+                for (uint32_t i = 0; i < 8u * sizeof(SeqPatX); i++) d[i] = 0u;
+                for (int p = 8 * h; p < 8 * h + 8; p++) if (g_seq_bank[p].len > SEQ_HALF) g_seq_bank[p].len = 16u;
+            }
+        /* patterns 17-32 (slots 7 to 11; none saved yet: empty) */
+        for (int h = 0; h < 2; h++)
+            if (fm1_store_load(STORE_SLOT + 7u + (uint32_t)h, &g_seq_bank[16 + 8 * h], 8u * sizeof(SeqPat)) != (int)(8 * sizeof(SeqPat)))
+                for (int p = 16 + 8 * h; p < 24 + 8 * h; p++) { uint8_t *d = (uint8_t *)&g_seq_bank[p]; for (uint32_t i = 0; i < sizeof(SeqPat); i++) d[i] = 0u; g_seq_bank[p].len = 16u; g_seq_bank[p].gate = 50u; }
+        for (int h = 0; h < 2; h++)
+            if (fm1_store_load(STORE_SLOT + 9u + (uint32_t)h, &g_seq_bankx[16 + 8 * h], 8u * sizeof(SeqPatX)) != (int)(8 * sizeof(SeqPatX))) {
+                uint8_t *d = (uint8_t *)&g_seq_bankx[16 + 8 * h];
+                for (uint32_t i = 0; i < 8u * sizeof(SeqPatX); i++) d[i] = 0u;
+                for (int p = 16 + 8 * h; p < 24 + 8 * h; p++) if (g_seq_bank[p].len > SEQ_HALF) g_seq_bank[p].len = 16u;
+            }
+        if (fm1_store_load(STORE_SLOT + 11u, &g_dseq_bank[16], 16u * sizeof(DseqPat)) != (int)(16 * sizeof(DseqPat)))
+            for (int p = 16; p < 32; p++) { for (int i = 0; i < DSEQ_STEPS; i++) g_dseq_bank[p].s[i] = 0u; g_dseq_bank[p].len = 16u; }
     }
     g_mo_om_keys = st.mo_om_keys ? 1 : 0;
+    if (st.hm_les & 0x80u) {                         /* the HAMMOND as you left it (its mode itself: off at power-on) */
+        for (int v = 0; v < 8; v++) g_hm_lit[v] = (st.hm_lit >> v) & 1u;
+        g_hm_les = (st.hm_les & 3u) > 2u ? 1 : (int)(st.hm_les & 3u);
+        g_hm_warm = (float)st.hm_warm / 255.0f; g_hm_warm_last = (float)st.hm_warm_last / 255.0f;
+        if (g_hm_warm_last < 0.02f) g_hm_warm_last = 0.4f;
+    }
+    if (st.ff_flags & 0x80u) {                       /* the FARFISA as you left it, and which organ hold EDIT gives; CRUSH */
+        int fl8 = (st.ff_flags & 0x08u) ? st.ff_lit : ff_relay(st.ff_lit, st.ff_x & 1u);   /* (saved before v382: moved over) */
+        for (int v = 0; v < 8; v++) g_ff_lit[v] = (fl8 >> v) & 1;
+        g_org = st.ff_flags & 1u; g_ff_deep = (st.ff_flags >> 1) & 1u;
+        g_orgs_last = (st.ff_flags & 0x10u) ? 2 : g_org;
+        g_ff_fast = (st.ff_flags & 0x08u) ? (st.ff_flags >> 2) & 1u : (st.ff_lit >> 4) & 1u;
+        if (st.ff_x & 0x80u) {                 /* (v378's CRUSH steps; the older knob's: as they first are) */
+            int b = st.pad9[0] & 15, r = st.pad9[0] >> 4, bl = st.pad9[1] & 15, rl = st.pad9[1] >> 4;
+            g_cr_b = b <= 8 ? b : 0; g_cr_r = r <= 8 ? r : 0; g_cr_bl = bl <= 8 ? bl : 3; g_cr_rl = rl <= 8 ? rl : 3;
+        }
+        g_ff_pre = (st.ff_pre >= 1u && st.ff_pre <= FF_NPRE) ? (int)st.ff_pre - 1 : -1;
+        g_ff_x23 = st.ff_x & 1u; g_ff_boost = (st.ff_x >> 1) & 3u;
+    }
     for (int k = 0; k < 3; k++) g_mo_om_ch[k] = (st.mo_om_ch[k] >= 1u && st.mo_om_ch[k] <= 16u) ? st.mo_om_ch[k] : 1;
     g_seq_pat = st.seq_pat < SEQ_PATS ? st.seq_pat : 0;
+    if (got >= STORE_PAT_SIZE && st.pad8[1] <= 3u) {   /* (the METRONOME and PLAY MODE as you left them) */
+        g_met_on = st.pad8[1] & 1u; g_play_together = (st.pad8[1] >> 1) & 1u;
+    }
+    if (got >= STORE_PAT_SIZE && st.pad8[0])                  /* NES's voices as you left them */
+        for (uint32_t v = 0u; v < NUM_VOICES; v++) g_bank_voices[BANK_NES][v] = (st.pad8[0] >> v) & 1u;
     g_dseq_pat = st.dseq_pat < DSEQ_PATS ? st.dseq_pat : 0;
     g_dseq_ver++;
+    {   /* it starts on the bank you were on (from before this was kept, or the RHYTHM bank's sound unknown: bank A) */
+        int b = st.bank;
+        if (b == 1 || b == 2 || b == BANK_POCKET || b == BANK_OMNI || b == BANK_SHAPES || b == BANK_NES) {   /* (WAVES, gone: bank A) */
+            g_bank = b;
+            for (uint32_t v = 0u; v < NUM_VOICES; v++) g_voice_on[v] = g_bank_voices[b][v];
+        }
+    }
     g_saved = st;
     g_saved_ok = 1;
 }
@@ -10997,7 +16192,24 @@ static uint32_t pat_hash(const void *p, uint32_t n) {
     for (uint32_t i = 0u; i < n; i++) { h ^= b[i]; h *= 16777619u; }
     return h;
 }
-static uint32_t g_pat_saved_h[3];
+#define PAT_CHUNKS 11
+static uint32_t g_pat_saved_h[PAT_CHUNKS];
+/* the patterns' save slots (1 + i): what each holds, its size */
+static const void *pat_chunk(int i, uint32_t *n) {
+    switch (i) {
+    case 0: *n = 8u * sizeof(SeqPat); return &g_seq_bank[0];
+    case 1: *n = 8u * sizeof(SeqPat); return &g_seq_bank[8];
+    case 2: *n = 16u * sizeof(DseqPat); return &g_dseq_bank[0];
+    case 3: *n = 8u * sizeof(SeqPatX); return &g_seq_bankx[0];
+    case 4: *n = 8u * sizeof(SeqPatX); return &g_seq_bankx[8];
+    case 5: *n = sizeof g_seq_livex; return &g_seq_livex;
+    case 6: *n = 8u * sizeof(SeqPat); return &g_seq_bank[16];
+    case 7: *n = 8u * sizeof(SeqPat); return &g_seq_bank[24];
+    case 8: *n = 8u * sizeof(SeqPatX); return &g_seq_bankx[16];
+    case 9: *n = 8u * sizeof(SeqPatX); return &g_seq_bankx[24];
+    default: *n = 16u * sizeof(DseqPat); return &g_dseq_bank[16];
+    }
+}
 static int g_pat_saved_ok = 0;
 
 static void store_autosave(void) {
@@ -11012,8 +16224,11 @@ static void store_autosave(void) {
     for (uint32_t i = 0u; i < sizeof now && !differs; i++) differs = a[i] != b[i];
     if (!differs) { g_store_pending = 0; return; }
     if (!g_store_pending) { g_store_pending = 1; g_store_changed_ms = g_tick_ms; }
-    if (g_tick_ms - g_store_changed_ms < 1500u) return;     /* let things settle */
-    if (g_tick_ms - g_store_quiet_ms < 1000u) return;       /* only in a quiet moment */
+    /* a new bank: kept in the hush right after the change (0.3 s on it - not every one SELECT passes - and
+     * 0.15 s quiet); else POCKET's GLIDER on HOLD, never quiet, never kept that you were on POCKET */
+    const int new_bank = g_saved_ok && now.bank != g_saved.bank;
+    if (g_tick_ms - g_store_changed_ms < (new_bank ? 300u : 1500u)) return;     /* let things settle */
+    if (g_tick_ms - g_store_quiet_ms < (new_bank ? 150u : 1000u)) return;       /* only in a quiet moment */
     if (g_view == VIEW_SPLASH) return;
     if (fm1_store_save(STORE_SLOT, &now, sizeof now) == 0) {
         g_saved = now;
@@ -11032,18 +16247,21 @@ static void pat_autosave(void) {
         for (int i = 0; i < DSEQ_STEPS; i++) o->s[i] = g_dseq[i];
         o->len = (uint8_t)g_dseq_len;
     }
-    uint32_t h[3] = { pat_hash(&g_seq_bank[0], 8u * sizeof(SeqPat)), pat_hash(&g_seq_bank[8], 8u * sizeof(SeqPat)),
-                      pat_hash(g_dseq_bank, sizeof g_dseq_bank) };
-    if (!g_pat_saved_ok) { for (int i = 0; i < 3; i++) g_pat_saved_h[i] = h[i]; g_pat_saved_ok = 1; return; }   /* (as loaded) */
+    for (int i = 0; i < SEQ_HALF; i++) for (int k = 0; k < 4; k++) {   /* (the one on: its steps 33-64, as they are) */
+        g_seq_livex.n[i][k] = g_seq[SEQ_HALF + i][k]; g_seq_livex.l[i][k] = g_seq_nlen[SEQ_HALF + i][k];
+    }
+    uint32_t h[PAT_CHUNKS];
+    for (int i = 0; i < PAT_CHUNKS; i++) { uint32_t n; const void *p = pat_chunk(i, &n); h[i] = pat_hash(p, n); }
+    if (!g_pat_saved_ok) { for (int i = 0; i < PAT_CHUNKS; i++) g_pat_saved_h[i] = h[i]; g_pat_saved_ok = 1; return; }   /* (as loaded) */
     int which = -1;
-    for (int i = 0; i < 3 && which < 0; i++) if (h[i] != g_pat_saved_h[i]) which = i;
+    for (int i = 0; i < PAT_CHUNKS && which < 0; i++) if (h[i] != g_pat_saved_h[i]) which = i;
     if (which < 0) { pending = 0; return; }
     if (!pending) { pending = 1; changed_ms = g_tick_ms; }
     if (g_tick_ms - changed_ms < 1500u) return;
     if (g_tick_ms - g_store_quiet_ms < 1000u) return;   /* only in a quiet moment (a save: a few silent blocks) */
     if (g_view == VIEW_SPLASH) return;
-    const void *src = which == 0 ? (const void *)&g_seq_bank[0] : which == 1 ? (const void *)&g_seq_bank[8] : (const void *)g_dseq_bank;
-    uint32_t n = which == 2 ? (uint32_t)sizeof g_dseq_bank : 8u * (uint32_t)sizeof(SeqPat);
+    uint32_t n;
+    const void *src = pat_chunk(which, &n);
     if (fm1_store_save(STORE_SLOT + 1u + (uint32_t)which, src, n) == 0) { g_pat_saved_h[which] = h[which]; pending = 0; }
 }
 #else
@@ -11060,14 +16278,17 @@ void setup(void) {
     apply_themes();
     init_dsp_tables();
     init_mel_flute();
+    xy_to_ram();                                 /* (XYLO's recordings into RAM) */
     reverb_init();
     om_init();
     for (uint32_t v = 0u; v < NUM_VOICES; v++) {
-        g_voice_on[v] = (v == VOICE_FLUTE) ? 1 : 0;
+        /* (v389) first install - nothing saved yet - the cards lit: */
+        g_voice_on[v] = (v == VOICE_FLUTE || v == VOICE_HARPSI || v == VOICE_VIBES || v == VOICE_BASS) ? 1 : 0;   /* LOWREY */
         g_bank_voices[0][v] = g_voice_on[v];
-        g_bank_voices[1][v] = (v == VB_LOWREY) ? 1 : 0;
-        g_bank_voices[2][v] = (v == VC_LOWREY) ? 1 : 0;
-        g_bank_voices[4][v] = (v == VE_LUSH) ? 1 : 0;
+        g_bank_voices[1][v] = (v == VB_POCKET || v == VB_WARM) ? 1 : 0;                      /* THRIFT: PIANO, WARM */
+        g_bank_voices[2][v] = (v == VC_CRUSH || v == VC_GLITCH || v == VC_STEPS) ? 1 : 0;    /* GLITCH */
+        g_bank_voices[BANK_SHAPES][v] = v <= 4u ? 1 : 0;   /* SHAPES: FM KEYS, NOISE SQ, HOLLOW, SOFT TRI, GLASS (RANDOM) */
+        g_bank_voices[BANK_NES][v] = (v == VN_XYLO) ? 1 : 0;   /* SAMPLES: XYLO */
         g_prev_voice_on[v] = -1;
         /* a very narrow spread (at most about 1.4 dB between the sides), so it is
          * all but mono; the bass (and whatever shares its button) dead centre */
@@ -11108,6 +16329,22 @@ void setup(void) {
     render_screen();
 }
 
+/* a note held (or still ringing) when the bank changes carries on in the new bank's voices. BANK C and WAVES
+ * keep their per-note state in the same place (cf[], ci[]), so a note coming from one of them starts the new
+ * bank's state as a new note would - read as its own, BANK C's sent WAVES' PLUCK and PWM to full scale (a
+ * burst). Its envelope and pitch carry on as they were. From bank A or B (which keep none there): just on. */
+static void note_to_bank(NoteVoice *nv, int bank) {
+    nes_forget(nv);
+    if (nv->bank == 2 || nv->bank == BANK_NES) {
+        for (int k = 0; k < CF_N; k++) nv->cf[k] = 0.0f;
+        for (int k = 0; k < 4; k++) nv->ci[k] = 0;
+        nv->cf[CF_FZ_K] = nv->cf[CF_FZ_KT] = 2.0f;
+        nv->cf[CF_FZ_GATE] = 1.0f;
+        nv->cp_ph = 0.0f; nv->cp_amp = 1.0f; nv->cp_s1 = nv->cp_s2 = 0.0f;
+    }
+    nv->bank = bank;
+}
+
 static void audio_render(int32_t *out, int frames);
 void audio(int32_t *out, int frames) {
 #ifdef LOWREY_CPU_CLOCK
@@ -11118,6 +16355,9 @@ void audio(int32_t *out, int frames) {
     audio_render(out, frames);
 #endif
 }
+#define VB_N 1024u                                  /* VIBRATO's delay: 23 ms (2 semitones at 2 Hz: 9 ms each way) */
+static float g_vb_l[VB_N], g_vb_r[VB_N], g_vb_ph = 0.0f, g_vb_a = 0.0f, g_vb_xf = 0.0f;
+static uint32_t g_vb_w = 0u;
 static void audio_render(int32_t *out, int frames) {
     /* on the RHYTHM bank the bank underneath keeps sounding: the audio works
      * as that bank, and only the keys and MIDI notes go to the drums */
@@ -11135,6 +16375,7 @@ static void audio_render(int32_t *out, int frames) {
         handle_midi_packet(pkt);
     }
     seq_run(frames);
+    arp_run(frames);                                    /* the ARPEGGIATOR (OFF: nothing) */
     beat_update();
     /* MIDI OUT: drum note-offs, waiting note-offs, and the clock */
     for (int d = 0; d < NUM_DRUMS; d++)
@@ -11220,7 +16461,8 @@ static void audio_render(int32_t *out, int frames) {
         g_note_inc[n] = g_note_inc_base[n] * oct_mul;
     }
 
-    float atk_ms = 2.0f + g_attack * 440.0f;
+    float atk_ms = attack_ms(g_attack);
+    g_atk_slow = g_attack > 0.0401f;
     float atk_step = 1.0f / ((atk_ms * 0.001f) * (float)FM1_AUDIO_RATE);
     if (atk_step > 1.0f) atk_step = 1.0f;
 
@@ -11277,7 +16519,24 @@ static void audio_render(int32_t *out, int frames) {
         wm_side = wm_g * wm_mk * (1.0f - 0.5f * a);  /* (the sides: as loud as the amp leaves a quiet note, and narrower) */
     }
 
+    /* CRUSH: the block's hold length, step and break-up (faded in and out over ~12 ms) */
+    static float g_cr_xf = 0.0f;
+    int cr_on = crush_is_on();
+    int cr_run = cr_on || g_cr_xf > 0.0f;
+    const int crb = cr_on ? g_cr_b : g_cr_bl, crr = cr_on ? g_cr_r : g_cr_rl;   /* (fading out: as it was) */
+    float cr_p = crr ? (float)FM1_AUDIO_RATE / (float)CR_RATE[crr] : 1.0f;     /* (samples each held) */
+    float cr_q = crb ? exp2f(2.0f - (float)CR_BITS[crb]) : 0.0f;               /* (the step: of +-2, the scope's full scale; 0: none) */
+    float cr_j = crr == 8 ? 1.0f : 0.0f;                                      /* (GLITCH: the lengths' jitter ... */
+    float cr_s = crr == 8 ? 1.0f : 0.0f;                                      /* ... and the stutters) */
     /* TAPE: off unless one of its four is up */
+    /* VIBRATO: its swing (in samples) for the depth: 2^(semitones / 12) - 1, over the LFO's speed */
+    int vb_on = vib_is_on();
+    int vb_run = vb_on || g_vb_xf > 0.0f;
+    float vb_hz = vib_hz(), vb_inc = vb_hz / sr_f;
+    float vb_semi = 2.0f * (vb_on ? g_vib : g_vib_last) * (vb_on ? g_vib : g_vib_last);
+    float vb_tgt = (exp2f(vb_semi * (1.0f / 12.0f)) - 1.0f) * sr_f / (6.2831853f * vb_hz);
+    if (vb_tgt > (float)(VB_N - 8u) * 0.5f) vb_tgt = (float)(VB_N - 8u) * 0.5f;
+    if (vb_on && g_vb_xf <= 0.0f) g_vb_a = vb_tgt;     /* (starting: at its depth) */
     int tape_on = (g_tape_drive + g_tape_wow + g_tape_flut + g_tape_hiss) > 0.004f;
     /* switched on or off, it cross-fades in or out over about 20 ms (no pop): while it fades
      * out it runs as it was (its last settings) */
@@ -11347,6 +16606,10 @@ static void audio_render(int32_t *out, int frames) {
     if (g_bank == BANK_OMNI) {                     /* OMNI: its PIANO and VOICE play through the organ's notes, */
         layers = LAYER_BIT(0);                     /* each note its own voice (below) */
         active_layers = 1;
+    } else if (g_bank == 0 && g_hm) {              /* HAMMOND: one organ whatever is lit (the registrations are drawbars
+                                                      together, not voices stacked); no Mellotron */
+        layers &= 0xFFu;
+        active_layers = layers ? 1 : 0;
     } else if (g_bank == BANK_POCKET) {            /* POCKET: its own engine; the organ's notes let go, but for the
                                                       flute's, struck with POCKET's keys (bank A's, held as they are) */
         layers = g_mel_level > 0.005f ? LAYER_MEL : 0u;
@@ -11357,6 +16620,9 @@ static void audio_render(int32_t *out, int frames) {
 
     if (frames > FM1_AUDIO_BLOCK) frames = FM1_AUDIO_BLOCK;
 
+    /* VIBES' vibrato (the vibraharp's: 6.7 Hz, +/-24 cents = x 1 +/- 0.01396) */
+    g_vh_mul = 1.0f + 0.01396f * fast_sin(g_vh_ph);
+    g_vh_ph += 6.69f * (float)frames / (float)FM1_AUDIO_RATE; if (g_vh_ph >= 1.0f) g_vh_ph -= 1.0f;
     /* Vibrato LFO: a sine at 5.2 Hz, interpolated across the block */
     static float lfo_buf[FM1_AUDIO_BLOCK];
     {
@@ -11368,12 +16634,17 @@ static void audio_render(int32_t *out, int frames) {
         for (int i = 0; i < frames; i++) lfo_buf[i] = lfo0 + d * (float)i;
     }
 
+    /* PITCH BEND: each glides to where the wheel is (~15 ms) */
+    for (int k = 0; k < 6; k++) {
+        float d = g_pb_tgt[k] - g_pb_cur[k];
+        g_pb_cur[k] = (d > 1.0e-6f || d < -1.0e-6f) ? g_pb_cur[k] + 0.32f * d : g_pb_tgt[k];
+    }
     /* Which notes are held right now (for AOL) */
     g_held_n = 0;
     for (uint32_t n = 0u; n < MAX_NOTES; n++) {
         NoteVoice *nv = &g_pool[n];
         if (nv->active || nv->sustained) {
-            g_held_inc[g_held_n++] = nv->is_midi ? g_midi_inc[nv->note_idx] : g_note_inc[nv->note_idx];
+            g_held_inc[g_held_n++] = (nv->is_midi ? g_midi_inc[nv->note_idx] : g_note_inc[nv->note_idx]) * pb_of(nv->bank);
         }
     }
 
@@ -11405,7 +16676,7 @@ static void audio_render(int32_t *out, int frames) {
      * sequencer) going, the lowest octave of keys doesn't hold the bass - it
      * plays a short "bum" on every kick, at the lowest of those keys held;
      * on those keys the other voices selected hold with it, at 2/3. */
-    int auto_bass = (g_bank == 0 && g_voice_on[VOICE_BASS] &&
+    int auto_bass = (g_bank == 0 && !g_hm && g_voice_on[VOICE_BASS] &&
                      (g_beat[0] >= 0 || g_beat[1] >= 0 || g_dseq_play));
     static int ab_since = 1 << 30;                  /* samples since the last kick */
     static int ab_kick_pitch = -1;                  /* the bass note that kick played (-1: none) */
@@ -11484,16 +16755,34 @@ static void audio_render(int32_t *out, int frames) {
     int om_pool = (g_bank == BANK_OMNI);
     if (om_pool) g_bank = 1;                       /* (OMNI's piano is bank B's voice) */
     int snd_bank = g_bank;
+    /* HAMMOND: its notes go to their own pair, through the LESLIE (below) */
+    static float hm_l[FM1_AUDIO_BLOCK], hm_r[FM1_AUDIO_BLOCK];
+    int om_ffn = 0;                              /* (OMNI: FARFISA notes sounding - to its bus, as in the organ) */
+    if (om_pool) for (uint32_t n = 0u; n < MAX_NOTES; n++) if (g_pool[n].om_ff && (g_pool[n].active || g_pool[n].sustained || g_pool[n].env > 0.03f)) om_ffn = 1;
+    if (g_hm || om_ffn) for (int i = 0; i < frames; i++) { hm_l[i] = 0.0f; hm_r[i] = 0.0f; }
+    if ((g_hm && g_org) || om_ffn) ff_vib_block(frames);     /* FARFISA: its vibrato, this block */
     for (uint32_t n = 0u; n < MAX_NOTES; n++) {
         NoteVoice *nv = &g_pool[n];
         if (nv->active || nv->sustained || nv->env > 0.03f) {
+            float *ol = blk_l, *orr = blk_r;
+            if (g_hm && !om_pool && (g_midi_multi ? nv->bank == 0 : snd_bank == 0)) { ol = hm_l; orr = hm_r; }
             weight0 += nv->env;
+            if (!om_pool && !g_midi_multi && nv->bank != snd_bank) {   /* held (or ringing) across a bank switch: */
+                int to_pool = snd_bank == 0 || snd_bank == 1 || snd_bank == 2 || snd_bank == BANK_NES;
+                int from_pool = nv->bank == 0 || nv->bank == 1 || nv->bank == 2 || nv->bank == BANK_NES;
+                if (to_pool && (from_pool || nv->bank == BANK_SHAPES))
+                    note_to_bank(nv, snd_bank);   /* on in this bank's voices */
+                else if (snd_bank == BANK_SHAPES && from_pool && (nv->active || nv->sustained)) {
+                    note_to_bank(nv, BANK_SHAPES);   /* SHAPES: held, struck on the lit shapes (let go: rings out as it was) */
+                    sh_note_on(nv);
+                }
+            }
             if (nv->ab) {                         /* an auto-bass "bum": BASS only, from its kick */
                 int off = nv->ab_off;
                 if (off > frames - 1) off = frames - 1;
                 nv->ab_off = 0;
                 if (nv->ab_left > 0) { nv->ab_left -= frames - off; if (nv->ab_left <= 0) nv->active = 0; }
-                static float ab_l[FM1_AUDIO_BLOCK], ab_r[FM1_AUDIO_BLOCK];   /* (a little louder than a held bass: it is short) */
+                float *ab_l = g_nscr_l, *ab_r = g_nscr_r;   /* (the scratch pair: one note at a time) (a little louder than a held bass: it is short) */
                 for (int i = 0; i < frames - off; i++) { ab_l[i] = 0.0f; ab_r[i] = 0.0f; }
                 render_note_block(nv, LAYER_BIT(VOICE_BASS), lfo_buf, frames - off,
                                   nv->ab_soft ? ab_atk_soft : ab_atk, nv->ab_fade ? ab_fade : dec_coeff, ab_l, ab_r);   /* rings out with the DEC knob */
@@ -11501,7 +16790,7 @@ static void audio_render(int32_t *out, int frames) {
                 for (int i = 0; i < frames - off; i++) { blk_l[off + i] += 1.78f * ab_l[i]; blk_r[off + i] += 1.78f * ab_r[i]; }
             } else if (auto_bass && AB_ZONE(nv)) {   /* a low key: the bass "bums" on the kicks; the other voices
                                                          selected (and the Mellotron) hold with it, at 2/3 */
-                static float az_l[FM1_AUDIO_BLOCK], az_r[FM1_AUDIO_BLOCK];
+                float *az_l = g_nscr_l, *az_r = g_nscr_r;   /* (the scratch pair: one note at a time) */
                 for (int i = 0; i < frames; i++) { az_l[i] = 0.0f; az_r[i] = 0.0f; }
                 render_note_block(nv, layers & ~LAYER_BIT(VOICE_BASS), lfo_buf, frames, atk_step, dec_coeff, az_l, az_r);
                 for (int i = 0; i < frames; i++) { blk_l[i] += 0.667f * az_l[i]; blk_r[i] += 0.667f * az_r[i]; }
@@ -11511,21 +16800,22 @@ static void audio_render(int32_t *out, int frames) {
                     render_note_block(nv, LAYER_MEL, lfo_buf, frames, atk_step, dec_coeff, blk_l, blk_r);
                     g_bank = snd_bank;
                 } else nv->env = 0.0f, nv->active = 0, nv->sustained = 0;
-            } else if (om_pool && nv->om_wait) {   /* OMNI: a note waiting a block for those it replaced */
+            } else if (nv->om_wait) {             /* OMNI, SHAPES (and the ARP's steps): a note waiting a block for those it replaced */
                 nv->om_wait = 0;
             } else if (om_pool) {                  /* OMNI: each note the one voice it was struck with */
-                g_bank = (nv->bank >= 0 && nv->bank < 5 && nv->bank != BANK_RHYTHM) ? nv->bank : 1;
+                g_bank = ((nv->bank >= 0 && nv->bank < 5 && nv->bank != BANK_RHYTHM) || nv->bank == BANK_NES) ? nv->bank : 1;
                 float og = nv->om_gain > 0.0f ? nv->om_gain : 1.0f;   /* (piano 1; the bank slot's: matched) */
+                float *tl = nv->om_ff ? hm_l : blk_l, *tr = nv->om_ff ? hm_r : blk_r;   /* (FARFISA: to its bus) */
                 if (nv->om_ch) og *= g_om_chord * (1.0f / 0.6f);      /* a chord note: at CHD's level */
                 uint32_t oly = nv->om_layers ? nv->om_layers : LAYER_BIT(VB_POCKET);
                 if (nv->om_kill <= 0.0f) {         /* (straight in, at its level: the same sums as below) */
                     g_om_rendering = 1;
                     g_note_out = og;
-                    render_note_block(nv, oly, lfo_buf, frames, atk_step, dec_coeff, blk_l, blk_r);
+                    render_note_block(nv, oly, lfo_buf, frames, atk_step, dec_coeff, tl, tr);
                     g_note_out = 1.0f;
                     g_om_rendering = 0;
                 } else {
-                static float om_l[FM1_AUDIO_BLOCK], om_r[FM1_AUDIO_BLOCK];
+                float *om_l = g_nscr_l, *om_r = g_nscr_r;   /* (the scratch pair: one note at a time) */
                 for (int i = 0; i < frames; i++) { om_l[i] = 0.0f; om_r[i] = 0.0f; }
                 g_om_rendering = 1;
                 render_note_block(nv, oly, lfo_buf, frames, atk_step, dec_coeff, om_l, om_r);
@@ -11533,7 +16823,7 @@ static void audio_render(int32_t *out, int frames) {
                 if (nv->om_kill > 0.0f) {          /* given up for a new note: out in about 4 ms, not cut */
                     float kg = nv->om_kill;
                     const float kf = nv->om_kfade > 0.9f && nv->om_kfade < 1.0f ? nv->om_kfade : OM_FADE_FAST;
-                    for (int i = 0; i < frames; i++) { blk_l[i] += og * kg * om_l[i]; blk_r[i] += og * kg * om_r[i]; kg *= kf; }
+                    for (int i = 0; i < frames; i++) { tl[i] += og * kg * om_l[i]; tr[i] += og * kg * om_r[i]; kg *= kf; }
                     nv->om_kill = kg;
                     if (kg < 0.002f) { nv->om_kill = 0.0f; nv->env = 0.0f; nv->stage = 2; }
                 }
@@ -11542,19 +16832,19 @@ static void audio_render(int32_t *out, int frames) {
             } else
             if (g_midi_multi && nv->bank != snd_bank && nv->bank >= 0 && nv->bank < 5 && nv->bank != BANK_RHYTHM) {
                 g_bank = nv->bank;                 /* (the bank's own sound code reads g_bank) */
-                render_note_block(nv, bank_layers[nv->bank], lfo_buf, frames, atk_step, dec_coeff, blk_l, blk_r);
+                render_note_block(nv, bank_layers[nv->bank], lfo_buf, frames, atk_step, dec_coeff, ol, orr);
                 g_bank = snd_bank;
             } else if (nv->om_kill > 0.0f) {       /* given up for a new note (bank B, WARM): out in a few ms */
-                static float kl[FM1_AUDIO_BLOCK], kr[FM1_AUDIO_BLOCK];
+                float *kl = g_nscr_l, *kr = g_nscr_r;       /* (the scratch pair: one note at a time) */
                 for (int i = 0; i < frames; i++) { kl[i] = 0.0f; kr[i] = 0.0f; }
                 render_note_block(nv, layers, lfo_buf, frames, atk_step, dec_coeff, kl, kr);
                 float kg = nv->om_kill;
                 const float kf = nv->om_kfade > 0.9f && nv->om_kfade < 1.0f ? nv->om_kfade : OM_FADE_FAST;
-                for (int i = 0; i < frames; i++) { blk_l[i] += kg * kl[i]; blk_r[i] += kg * kr[i]; kg *= kf; }
+                for (int i = 0; i < frames; i++) { ol[i] += kg * kl[i]; orr[i] += kg * kr[i]; kg *= kf; }
                 nv->om_kill = kg;
                 if (kg < 0.002f) { nv->om_kill = 0.0f; nv->env = 0.0f; nv->stage = 2; }
             } else
-            render_note_block(nv, layers, lfo_buf, frames, atk_step, dec_coeff, blk_l, blk_r);
+            render_note_block(nv, layers, lfo_buf, frames, atk_step, dec_coeff, ol, orr);
             weight1 += nv->env;
             if (layers != 0u && (nv->active || nv->sustained || nv->env > 0.04f)) {
                 any_active_in_block = 1;
@@ -11564,6 +16854,13 @@ static void audio_render(int32_t *out, int frames) {
             }
         }
     }
+
+    /* LESLIE: the HAMMOND's notes through a rotating speaker - below 800 Hz the drum (its level swinging as it
+     * turns), above it the horn (its level and, through a short wobbling delay, its pitch); the two mics half a turn
+     * apart. SLOW (chorale) and FAST (tremolo) speed up and slow down as the real rotors do - the horn in about
+     * half a second, the drum in a few. OFF: the dry organ (faded across in ~10 ms). */
+    if ((g_hm && g_org) || om_ffn) ff_bus(hm_l, hm_r, blk_l, blk_r, frames);   /* (FARFISA: its voice tabs - no LESLIE) */
+    else if (g_hm) leslie_run(hm_l, hm_r, blk_l, blk_r, frames);
 
     /* Polyphony / layer scaling, from the notes' levels at the block's start
      * and end (the divisions happen twice a block, not every sample) */
@@ -11575,8 +16872,12 @@ static void audio_render(int32_t *out, int frames) {
     } else g_om_pno_snd = 0;
     float layer_norm = 0.55f * (om_pool ? OM_PIANO_GAIN : 1.0f);
     if (active_layers > 1) layer_norm *= 0.5f + 0.5f / (float)active_layers;
-    float norm0 = layer_norm * note_norm(weight0);
+    /* (a voice lit or put out under sounding notes: the level moves across the block, not in one step - it ticked) */
+    static float layer_norm_was = -1.0f;
+    if (layer_norm_was < 0.0f) layer_norm_was = layer_norm;
+    float norm0 = layer_norm_was * note_norm(weight0);
     float norm1 = layer_norm * note_norm(weight1);
+    layer_norm_was = layer_norm;
     float norm_step = (norm1 - norm0) / (float)frames;
 
     /* Half-rate reverb state */
@@ -11599,18 +16900,85 @@ static void audio_render(int32_t *out, int frames) {
         float mix_l = blk_l[i] * norm;
         float mix_r = blk_r[i] * norm;
 
-        g_lp_l = flush_denormal(g_lp_l + lp_a * (mix_l - g_lp_l));
-        g_lp_r = flush_denormal(g_lp_r + lp_a * (mix_r - g_lp_r));
+        /* FLT: two poles, 12 dB an octave past it, as FMEL-1's TONE (v363; it was one, 6 dB) - the same place it starts */
+        g_lp1_l = flush_denormal(g_lp1_l + lp_a * (mix_l - g_lp1_l));
+        g_lp1_r = flush_denormal(g_lp1_r + lp_a * (mix_r - g_lp1_r));
+        g_lp_l = flush_denormal(g_lp_l + lp_a * (g_lp1_l - g_lp_l));
+        g_lp_r = flush_denormal(g_lp_r + lp_a * (g_lp1_r - g_lp_r));
+        float sl = g_lp_l, sr = g_lp_r, pl = pp_on ? pp_l[i] : 0.0f, pr = pp_on ? pp_r[i] : 0.0f;
+        if (cr_run) {                      /* CRUSH: the organ's side (and POCKET's), sampled coarse, in fewer steps */
+            static float cr_cnt = 0.0f, cr_hl = 0.0f, cr_hr = 0.0f;
+            static uint32_t cr_rng = 4242u, cr_w = 0u, cr_st0 = 0u, cr_tick = 0u;
+            static int cr_left = 0, cr_len = 1, cr_pos = 0;
+            static int16_t cr_buf[4096];
+            float xl = sl + pl, xr = sr + pr;
+            if ((cr_cnt -= 1.0f) <= 0.0f) {
+                cr_hl = cr_q > 0.0f ? cr_q * floorf(xl / cr_q + 0.5f) : xl;
+                cr_hr = cr_q > 0.0f ? cr_q * floorf(xr / cr_q + 0.5f) : xr;
+                cr_rng = cr_rng * 1664525u + 1013904223u;
+                float jit = cr_j * ((float)(cr_rng >> 8) * (1.0f / 16777216.0f) - 0.5f) * 1.6f;
+                cr_cnt += cr_p * (1.0f + jit);
+                if (cr_cnt < 0.5f) cr_cnt = 0.5f;
+            }
+            float yl = cr_hl, yr = cr_hr;
+            if (cr_left > 0) {                 /* a stutter: the slice again (its ends faded, ~1 ms) */
+                int e = cr_pos < cr_len - cr_pos ? cr_pos : cr_len - cr_pos;
+                float g = e < 48 ? (float)e * (1.0f / 48.0f) : 1.0f;
+                yl = yr = (float)cr_buf[(cr_st0 + (uint32_t)cr_pos) & 4095u] * (1.0f / 8192.0f) * g;
+                if (++cr_pos >= cr_len) cr_pos = 0;
+                cr_left--;
+            } else {
+                float m = 0.5f * (yl + yr) * 8192.0f;
+                cr_buf[cr_w] = (int16_t)(m > 32767.0f ? 32767.0f : (m < -32767.0f ? -32767.0f : m));
+                cr_w = (cr_w + 1u) & 4095u;
+                if (cr_s > 0.0f && ++cr_tick >= 1024u) {   /* (every ~23 ms: a stutter, now and then) */
+                    cr_tick = 0u;
+                    cr_rng = cr_rng * 1664525u + 1013904223u;
+                    if ((float)(cr_rng >> 8) * (1.0f / 16777216.0f) < 0.2f * cr_s) {
+                        cr_rng = cr_rng * 1664525u + 1013904223u;
+                        cr_len = 1200 + (int)((cr_rng >> 8) % 2600u);               /* (27 .. 86 ms) */
+                        int reps = 2 + (int)((cr_rng >> 4) % 3u);
+                        cr_st0 = (cr_w + 4096u - (uint32_t)cr_len) & 4095u;
+                        cr_pos = 0; cr_left = cr_len * reps;
+                    }
+                }
+            }
+            if (cr_on) { if (g_cr_xf < 1.0f) g_cr_xf += 1.0f / 512.0f; }
+            else g_cr_xf -= 1.0f / 512.0f;
+            if (g_cr_xf > 1.0f) g_cr_xf = 1.0f;
+            if (g_cr_xf <= 0.0f) { g_cr_xf = 0.0f; cr_left = 0; }
+            sl = xl + (yl - xl) * g_cr_xf; sr = xr + (yr - xr) * g_cr_xf;
+            pl = 0.0f; pr = 0.0f;
+        }
         float drum_mono = 0.0f;
         if (split) {                       /* SPLIT: the drums stay out of the organ, its echo and its room */
             drum_mono = 0.5f * (drm_l[i] + drm_r[i]);
-            mix_l = g_lp_l;
-            mix_r = g_lp_r;
+            mix_l = sl;
+            mix_r = sr;
         } else {
-            mix_l = g_lp_l + drm_l[i];
-            mix_r = g_lp_r + drm_r[i];
+            mix_l = sl + drm_l[i];
+            mix_r = sr + drm_r[i];
         }
-        if (pp_on) { mix_l += pp_l[i]; mix_r += pp_r[i]; }   /* POCKET, on the organ's side */
+        if (pp_on) { mix_l += pl; mix_r += pr; }   /* POCKET, on the organ's side */
+        {   /* VIBRATO: the organ's side (and POCKET's) into a short delay, always (so it comes in with the sound as it is);
+             * on, read from a point swinging with its LFO - the pitch wavering - and faded in or out over 12 ms */
+            float il = sl + (pp_on ? pl : 0.0f), ir = sr + (pp_on ? pr : 0.0f);
+            g_vb_l[g_vb_w] = il; g_vb_r[g_vb_w] = ir;
+            if (vb_run) {
+                g_vb_ph += vb_inc; if (g_vb_ph >= 1.0f) g_vb_ph -= 1.0f;
+                g_vb_a += (vb_tgt - g_vb_a) * 0.002f;
+                float dl = 2.0f + g_vb_a * (1.0f + fast_sin(g_vb_ph));
+                int di = (int)dl; float df = dl - (float)di;
+                uint32_t r0 = (g_vb_w + VB_N - (uint32_t)di) & (VB_N - 1u), r1 = (r0 + VB_N - 1u) & (VB_N - 1u);
+                float wl_ = g_vb_l[r0] + (g_vb_l[r1] - g_vb_l[r0]) * df, wr_ = g_vb_r[r0] + (g_vb_r[r1] - g_vb_r[r0]) * df;
+                if (vb_on) { if (g_vb_xf < 1.0f) g_vb_xf += 1.0f / 512.0f; }
+                else g_vb_xf -= 1.0f / 512.0f;
+                if (g_vb_xf > 1.0f) g_vb_xf = 1.0f;
+                if (g_vb_xf < 0.0f) g_vb_xf = 0.0f;
+                mix_l += (wl_ - il) * g_vb_xf; mix_r += (wr_ - ir) * g_vb_xf;
+            }
+            g_vb_w = (g_vb_w + 1u) & (VB_N - 1u);
+        }
 
         /* WARMTH: the little amp (one speaker: the middle goes through it, the sides only
          * dulled and a little narrower) */
@@ -11636,7 +17004,10 @@ static void audio_render(int32_t *out, int frames) {
             mix_l += (mo + so - mix_l) * g_warm_xf; mix_r += (mo - so - mix_r) * g_warm_xf;
         }
 
-        g_scope_buf[g_scope_w & (SCOPE_BUF_LEN - 1u)] = 0.5f * (mix_l + mix_r);
+        {
+            float sv = 0.5f * (mix_l + mix_r) * 16384.0f;    /* (the scope: +-2 full scale, kept) */
+            g_scope_buf[g_scope_w & (SCOPE_BUF_LEN - 1u)] = (int16_t)(sv > 32767.0f ? 32767.0f : (sv < -32767.0f ? -32767.0f : sv));
+        }
         g_scope_w++;
 
         /* TAPE (FMEL-1's): the motor, the preamp, the hiss (its tape always running, so it
@@ -11737,7 +17108,26 @@ static void audio_render(int32_t *out, int frames) {
             out_l = output_limit(smooth_limit(dry_l * dry_k + rl * wet) * master_gain);
             out_r = output_limit(smooth_limit(dry_r * dry_k + rr * wet) * master_gain);
         }
+        {   /* MIDI CC 7 / 11: volume, expression (eased, ~10 ms; 1 exactly when unused) */
+            float t = g_cc_vol * g_cc_expr;
+            if (g_cc_g != t || t != 1.0f) {
+                g_cc_g += (t - g_cc_g) * 0.0023f;
+                if (fabsf(t - g_cc_g) < 1e-4f) g_cc_g = t;
+                out_l *= g_cc_g; out_r *= g_cc_g;
+            }
+        }
 
+        if (g_met_hit && (int)i >= g_met_at) {       /* the METRONOME: a short square beep, 1 kHz (a bar: 2 kHz) */
+            g_met_inc = (g_met_hit == 2 ? 2000.0f : 1000.0f) / (float)FM1_AUDIO_RATE;
+            g_met_env = g_met_hit == 2 ? 0.30f : 0.20f; g_met_ph = 0.0f; g_met_hit = 0;
+        }
+        if (g_met_env > 0.0f) {
+            float b = g_met_env * (g_met_ph < 0.5f ? 1.0f : -1.0f);
+            g_met_ph += g_met_inc; if (g_met_ph >= 1.0f) g_met_ph -= 1.0f;
+            g_met_env *= 0.99887f;                    /* (gone in about 40 ms) */
+            if (g_met_env < 0.001f) g_met_env = 0.0f;
+            out_l += b; out_r += b;
+        }
         float max_s = (float)FM1_AUDIO_MAX;
         int32_t s_l = (int32_t)(out_l * max_s);
         int32_t s_r = (int32_t)(out_r * max_s);
