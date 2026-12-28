@@ -23,15 +23,12 @@ Based on the Lowrey Teenie Genie Organ, Omnichord, Yamaha PS-20, Farfisa Compact
 - A new **SHAPES** bank inspired by the poly 5 firmware: download the real firmware, it rules! I wanted access to similar sounds without having to flash my fm1
 - New **Effects** including Warmth, vibrato, and a sample crusher.
 - a secret wannabee **Hammond Organ** bank you get to by holding edit. This puts you in an organ bank only mode where select switches between Lowrey, Farfisa, and Hammond. Hold home to go back to the general banks.
-- a fun **Polyglide mode and updated ARP settings** Hold ARP to access arps and a poly glide mode where you can hold chords and glide right hand melodies.
+- a fun **Polyglide mode and updated ARP settings** Hold ARP to access arps and a poly glide mode where you can hold chords and glide right hand melodies. in Poly-glide you play multiple notes at the same time they are polyphonic. if you play a single note it glides like a mono synth with portamento allowing both expressive melodies and underlining chords.
 
-## New in 1.3 Beta 
-
-- You can select **1.3 Beta** in the installer or emulator to test out. This version has updated [Sequencer controls](https://github.com/dialAdrone/Lowrey-FM-v-1.0/blob/main/SEQUENCER_CONTROLS.md)
-- 1.3 includes the ability to save 16 sequences and 16 drum paterns
+## New in 1.3
+- includes the ability to save 16 sequences and 16 drum patterns
 - fixed some popping sounds related to memory issues in omni mode when more that 4 voices are selected
-- I'll continue to tweak 1.3Beta before a final 1.3 release but the beta version has been fully tested on my fm1
-
+  
 ## The Sounds
 
 - **LOWREY, is based on a Lowrey Teenie Genie top octave generator organ. :** flute, harpsichord, horn, reed, strings, vox, vibraphone and bass, stacked like organ stops, plus a Mellotron flute layer.
