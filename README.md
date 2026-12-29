@@ -2,7 +2,7 @@
 
 A firmware for the M-VAVE FM-1 emulating the kind of sounds you might find at a thrift store if you're lucky.
 
-In addition to the voices of a **Lowrey Teenie Genie organ** there is **a Farfisa Compact style organ** a Critter and Guitari **pocket piano inspired synth**, a **sampled Xylophone** an **omnichord you can play all the voices with**, some **lofi glitches**, **Yamaha PS-20** inspired sounds, and a **mellotron flute** sampled from original tapes. 
+In addition to the voices of a **Lowrey Teenie Genie organ** there is **a Farfisa Compact style organ,** a Critter and Guitari **pocket piano inspired synth**, a **sampled Xylophone,** an **omnichord you can play all the voices with**, some **lofi glitches**, **Yamaha PS-20** inspired sounds, and a **mellotron flute** sampled from original tapes. 
 
 TOG organs were an early adventure in additive synthesis, you can layer the different tones on top of each other to create new sounds. Each image functions the same way the voice tabs do on an organ. 
 
