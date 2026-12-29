@@ -74,7 +74,6 @@ footer a { color: inherit; }
   <div class="top">
     <h1>Lowrey FM <span id="vername" class="ver">1.4</span></h1>
     <p>The real firmware, running in your browser</p>
-    <a class="pill" id="vswitch" href="?stable">Play 1.2 (stable)</a>
     <a class="pill go" id="installlink" href="install/">Install on your FM-1</a>
     <a class="pill" href="https://github.com/dialAdrone/Lowrey-FM-v-1.0">GitHub</a>
   </div>
@@ -109,7 +108,6 @@ footer a { color: inherit; }
   const stable = new URLSearchParams(location.search).has("stable");
   if (!stable) { document.title = "Lowrey FM 1.4"; return; }
   document.getElementById("vername").textContent = "1.2";
-  const v = document.getElementById("vswitch"); v.textContent = "Play 1.4"; v.href = "./";
   document.getElementById("installlink").href = "install/?stable";
 })();
 </script>
