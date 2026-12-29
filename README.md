@@ -1,6 +1,6 @@
 # Lowrey FM v 1.4
 
-A firmware for the M-VAVE FM-1 sesigned for my own musical misadventures with an emphasis on the kind of sounds you might find at a thrift store if you're lucky.
+A firmware for the M-VAVE FM-1 emulating the kind of sounds you might find at a thrift store if you're lucky.
 
 In addition to the voices of a **Lowrey Teenie Genie organ** there is **a Farfisa Compact style organ** a Critter and Guitari **pocket piano inspired synth**, a **sampled Xylophone** an **omnichord you can play all the voices with**, some **lofi glitches**, **Yamaha PS-20** inspired sounds, and a **mellotron flute** sampled from original tapes. 
 
@@ -8,7 +8,7 @@ TOG organs were an early adventure in additive synthesis, you can layer the diff
 
 The ENV, LFO, EDIT, GlO, ARP, SEQ, PLAY, and REC buttons correlate to the 8 images on the screen. Press them to turn voices on and off.
 
-**Hold SAVE  or turn the preset Knob to turn the mellotron on and off**
+**Hold SAVE  or turn the preset Knob to turn the mellotron on and off** You can layer it into the other voices.
 **Turn SELECT to scroll through the banks/modes
 
 [TRY IT IN YOUR BROWSER!](https://dialadrone.github.io/Lowrey-FM-v-1.0/)
