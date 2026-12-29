@@ -30,22 +30,21 @@ Based on the Lowrey Teenie Genie Organ, Omnichord, Yamaha PS-20, Farfisa Compact
 - includes the ability to save 16 sequences and 16 drum patterns
 - fixed some popping sounds related to memory issues in omni mode when more that 4 voices are selected
   
-## The Sounds
+## The Sound Banks:
 
-- **LOWREY, is based on a Lowrey Teenie Genie top octave generator organ. :** flute, harpsichord, horn, reed, strings, vox, vibraphone and bass, stacked like organ stops, plus a Mellotron flute layer.
-- **THRIT and GLITCH:** Some glitchy sounds inspired by the band Broadcast, some softer sounds from the legendary Yamaha PS-20, a dial-up modem, and some other fun stuff..
-- **WAVES:** a wavetable synth: PWM, LUSH, RING, BELL, GROWL, FOLDS, PLUCK and 5TH+OCT.
+- **LOWREY, is based on a Lowrey Teenie Genie top octave generator organ, Sounds were modeled after my actual organ.
+- **THRIFT and GLITCH:** Some glitchy sounds inspired by the band Broadcast, some softer sounds from the legendary Yamaha PS-20, a dial-up modem, and some other fun stuff..
 - **SHAPES:** modeled after the amazing poly5 fm1 firmware
-- **XYLO:** a sampled Xylophone
-- **POCKET:** modeled after the early version of Critter & Guitari's Pocket Piano, with seven modes including its two-octave arpeggiator and octave cascade arpeggiator.
-- **OMNI:** an Omnichord emulator.
+- **XYLO:** a sampled Xylophone, put it in reverse, play it with a fast stacato, turn it into a ring modulated tone, layer it all... have fun
+- **POCKET:** is modeled after the early version of Critter & Guitari's Pocket Piano, it's arpegiator has been moved into an ARP window, the old WAVES bank has been condensed into pocket
+- **OMNI:** an Omnichord emulator. You can play any of the banks or classic omni chord sounds
+- **FARFISA:** is modeled after the mini compact combo organ and the combo model F plugin
 - **RHYTHM:** an organ rhythm unit with an automatic bass: on bank A with BASS on and a beat running, the lowest octave of keys plays the bass on every kick.
-  The drums' volume and tone are remembered.
-- **Also:** a note sequencer, MIDI in (single or multi-channel) and MIDI out, and USB audio, with an option to put the organ on the left channel and the drums on the right.
+- **Also:** a note sequencer, MIDI in (single or multi-channel), USB MIDI out, and USB audio, with an option to put the organ on the left channel and the drums on the right.
 
 ## OMNICHORD MODE
 
-Get there by turning SELECT or hold **OCT- and OCT+ together** (again to go back to bank A).
+Get there by turning SELECT or hold **OCT- and OCT+ together**
 
 - **F3 to E4 (lower left hand keys):** pick the chord. The left hand note played is the root note of the chord, press SEL to turn on the hold function
 - **higher white keys (F4 to G5):** the strum plate. Run your finger across them.
