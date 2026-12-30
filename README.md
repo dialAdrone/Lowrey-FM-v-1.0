@@ -9,7 +9,8 @@ TOG organs were an early adventure in additive synthesis, you can layer the diff
 The ENV, LFO, EDIT, GlO, ARP, SEQ, PLAY, and REC buttons correlate to the 8 images on the screen. Press them to turn voices on and off.
 
 **Hold SAVE  or turn the preset Knob to turn the mellotron on and off** You can layer it into the other voices.
-**Turn SELECT to scroll through the banks/modes
+**Turn SELECT to scroll through the banks/modes. 
+**Hold EDIT to get to the semi-secret hammond mode, hold home to return to standard banks
 
 [TRY IT IN YOUR BROWSER!](https://dialadrone.github.io/Lowrey-FM-v-1.0/)
 
